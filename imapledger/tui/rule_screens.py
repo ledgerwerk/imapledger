@@ -17,12 +17,13 @@ from textual.widgets import (
 )
 
 from ..application.rules import RuleLearningPreview, RuleMigrationPreview
+from ..learning_store import LearningRecord
 from ..routing_actions import RuleAction
 from ..routing_config import RULE_SCHEMA, render_routing_rules
-from ..routing_models import RoutingRule, RuleType
+from ..routing_models import LearningMode, MatcherOrigin, RoutingRule, RuleMatcher, RuleType
 from ..routing_models import RuleSet as RoutingRuleSet
 from ..rule_recipes import get_runtime_recipe, list_recipes
-from ..rules import MATCH_FIELDS, RuleMatch, describe_match, validate_rule_id
+from ..rules import MATCH_FIELDS, RuleError, RuleMatch, describe_match, validate_rule_id
 from .modal import KeyboardModalScreen
 
 
@@ -61,6 +62,7 @@ class RoutingRuleCenterScreen(KeyboardModalScreen[tuple[str, str | None]]):
         ("T", "test_all", "Evaluate all"),
         ("m", "migrate_rules", "Migrate legacy"),
         ("r", "browse_recipes", "Browse recipes"),
+        ("M", "manage_matchers", "Manage Matchers"),
     ]
     CSS = """
     RoutingRuleCenterScreen { align: center middle; }
@@ -81,7 +83,7 @@ class RoutingRuleCenterScreen(KeyboardModalScreen[tuple[str, str | None]]):
             yield Static(f"Rules · {len(self.rules.rules)} rules · {enabled} enabled", markup=False)
             yield ListView(
                 *[
-                    ListItem(Label(self._rule_label(index, rule)))
+                    ListItem(Label(self._rule_label(index, rule, self.rules.default_match_at)))
                     for index, rule in enumerate(self.rules.rules, start=1)
                 ],
                 id="routing-rule-list",
@@ -99,6 +101,7 @@ class RoutingRuleCenterScreen(KeyboardModalScreen[tuple[str, str | None]]):
             with Horizontal():
                 yield Button("New rule", id="new")
                 yield Button("Browse recipes", id="recipes")
+                yield Button("Matchers…", id="matchers")
                 yield Button("Edit", id="edit")
                 yield Button("Enable/disable", id="toggle")
                 yield Button("Move up", id="up")
@@ -148,6 +151,9 @@ class RoutingRuleCenterScreen(KeyboardModalScreen[tuple[str, str | None]]):
     def action_test_all(self) -> None:
         self.dismiss(("test-all", None))
 
+    def action_manage_matchers(self) -> None:
+        self.dismiss(("matchers", self._selected_rule_id()))
+
     def action_browse_recipes(self) -> None:
         self.dismiss(("recipes", None))
 
@@ -164,20 +170,246 @@ class RoutingRuleCenterScreen(KeyboardModalScreen[tuple[str, str | None]]):
         return self.rules.rules[view.index].id
 
     @staticmethod
-    def _rule_label(index: int, rule: RoutingRule) -> str:
+    def _rule_label(index: int, rule: RoutingRule, default_match_at: float) -> str:
         status = "enabled" if rule.enabled else "disabled"
-        if rule.type is RuleType.SEMANTIC:
-            threshold = f" (threshold {rule.match_at:g})" if rule.match_at is not None else ""
-            detail = f"{rule.description}{threshold}"
-        elif rule.recipe is not None:
-            detail = f"recipe={rule.recipe}"
-        else:
-            detail = " OR ".join(describe_match(match) for match in rule.match_any)
+        active = sum(matcher.enabled and not matcher.is_stale(rule, default_match_at) for matcher in rule.matchers)
+        stale = sum(matcher.is_stale(rule, default_match_at) for matcher in rule.matchers)
+        classifier = "JEV + Matchers" if rule.has_jev_fallback else "Matchers only"
+        detail = f"{classifier} ({active} active, {stale} stale)"
         action = rule.action.value.upper()
         if rule.destination is not None:
             action += f" -> {rule.destination}"
         scope = ", ".join(rule.source_folders) if rule.source_folders else "all folders"
-        return f"{index:>2} {status:<8} {rule.id:<20} {rule.type.value:<9} {action:<24} [{scope}] {detail}"
+        return f"{index:>2} {status:<8} {rule.id:<20} {action:<24} [{scope}] {detail} · learning={rule.learning.value}"
+
+
+class RuleMatcherCenterScreen(KeyboardModalScreen[tuple[str, str | None]]):
+    BINDINGS = [
+        ("escape", "close", "Close"),
+        ("n", "new_matcher", "New"),
+        ("e", "edit_matcher", "Edit"),
+        ("space", "toggle_matcher", "Enable/disable"),
+        ("d", "remove_matcher", "Delete"),
+        ("r", "revalidate_matcher", "Revalidate"),
+        ("h", "learning_history", "Learning history"),
+    ]
+
+    def __init__(self, rule: RoutingRule, rules: RoutingRuleSet) -> None:
+        super().__init__()
+        self.rule = rule
+        self.rules = rules
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="matcher-center-box"):
+            yield Static(f"{self.rule.id} Matchers", markup=False)
+            yield ListView(
+                *[ListItem(Label(self._label(matcher))) for matcher in self.rule.matchers],
+                id="matcher-list",
+            )
+            if not self.rule.matchers:
+                yield Static("No Matchers yet.", markup=False)
+            with Horizontal():
+                yield Button("New", id="new")
+                yield Button("Edit", id="edit")
+                yield Button("Enable/disable", id="toggle")
+                yield Button("Revalidate", id="revalidate")
+                yield Button("Delete", id="remove")
+                yield Button("Learning history", id="history")
+                yield Button("Close", id="close")
+
+    def on_mount(self) -> None:
+        super().on_mount()
+        view = self.query_one("#matcher-list", ListView)
+        if self.rule.matchers:
+            view.index = 0
+        view.focus()
+
+    def on_list_view_selected(self, event: ListView.Selected) -> None:
+        if event.list_view.id == "matcher-list":
+            self.dismiss(("edit", self._selected_id()))
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss((event.button.id or "close", self._selected_id()))
+
+    def action_new_matcher(self) -> None:
+        self.dismiss(("new", None))
+
+    def action_edit_matcher(self) -> None:
+        self.dismiss(("edit", self._selected_id()))
+
+    def action_toggle_matcher(self) -> None:
+        self.dismiss(("toggle", self._selected_id()))
+
+    def action_remove_matcher(self) -> None:
+        self.dismiss(("remove", self._selected_id()))
+
+    def action_revalidate_matcher(self) -> None:
+        self.dismiss(("revalidate", self._selected_id()))
+
+    def action_learning_history(self) -> None:
+        self.dismiss(("history", self.rule.id))
+
+    def action_close(self) -> None:
+        self.dismiss(("close", None))
+
+    def _selected_id(self) -> str | None:
+        view = self.query_one("#matcher-list", ListView)
+        if view.index is None or not 0 <= view.index < len(self.rule.matchers):
+            return None
+        return self.rule.matchers[view.index].id
+
+    def _label(self, matcher: RuleMatcher) -> str:
+        stale = matcher.is_stale(self.rule, self.rules.default_match_at)
+        state = "stale" if stale else "enabled" if matcher.enabled else "disabled"
+        return f"{state:<8} {matcher.origin.value:<8} {matcher.id:<24} {describe_match(matcher.match)}"
+
+
+class RuleMatcherEditorScreen(KeyboardModalScreen[RuleMatcher | None]):
+    BINDINGS = [("escape", "cancel", "Cancel")]
+    CSS = """
+    RuleMatcherEditorScreen { align: center middle; }
+    #matcher-editor-box { width: 84%; height: 92%; border: round $accent; padding: 1 2; background: $surface; }
+    #matcher-fields { height: 1fr; }
+    #matcher-editor-box Horizontal { height: 3; align-horizontal: right; }
+    #matcher-editor-box Button { margin-left: 1; }
+    """
+
+    def __init__(self, matcher: RuleMatcher | None) -> None:
+        super().__init__()
+        self.matcher = matcher
+
+    def compose(self) -> ComposeResult:
+        existing = self.matcher
+        values = existing.match.as_dict() if existing is not None else {}
+        with Vertical(id="matcher-editor-box"):
+            yield Static("Edit Matcher" if existing is not None else "New Matcher", markup=False)
+            with VerticalScroll(id="matcher-fields"):
+                yield Label("Matcher ID")
+                yield Input(existing.id if existing is not None else "", id="matcher-id")
+                yield Checkbox(
+                    "Enabled",
+                    value=existing.enabled if existing is not None else True,
+                    id="matcher-enabled",
+                )
+                for field in MATCH_FIELDS:
+                    yield Label(field.replace("_", " ").title())
+                    yield Input(values.get(field, ""), id=f"matcher-{field}")
+                yield Static("Editing a learned condition converts it to manual.", markup=False)
+            yield Static("", id="matcher-error", markup=False)
+            with Horizontal():
+                yield Button("Save", id="save", variant="primary")
+                yield Button("Cancel", id="cancel")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "cancel":
+            self.dismiss(None)
+            return
+        try:
+            matcher_id = validate_rule_id(self.query_one("#matcher-id", Input).value.strip())
+            values = {
+                field: widget.value.strip()
+                for field in MATCH_FIELDS
+                if (widget := self.query_one(f"#matcher-{field}", Input)).value.strip()
+            }
+            match = RuleMatch(**values)
+            matcher = RuleMatcher(
+                matcher_id,
+                self.query_one("#matcher-enabled", Checkbox).value,
+                MatcherOrigin.MANUAL,
+                match,
+            )
+        except (ValueError, RuleError) as exc:
+            self.query_one("#matcher-error", Static).update(str(exc))
+            return
+        self.dismiss(matcher)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class MatcherRemovalConfirmation(KeyboardModalScreen[tuple[bool, bool]]):
+    BINDINGS = [("escape", "cancel", "Cancel")]
+
+    def __init__(self, matcher: RuleMatcher) -> None:
+        super().__init__()
+        self.matcher = matcher
+
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Static(f"Remove Matcher {self.matcher.id}?", markup=False)
+            if self.matcher.origin is MatcherOrigin.LEARNED:
+                yield Checkbox("Suppress automatic re-learning of this pattern", value=True, id="suppress")
+            with Horizontal():
+                yield Button("Remove", id="remove", variant="error")
+                yield Button("Cancel", id="cancel")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "remove":
+            suppress = (
+                self.query_one("#suppress", Checkbox).value if self.matcher.origin is MatcherOrigin.LEARNED else False
+            )
+            self.dismiss((True, suppress))
+        else:
+            self.dismiss((False, False))
+
+    def action_cancel(self) -> None:
+        self.dismiss((False, False))
+
+
+class RuleLearningHistoryScreen(KeyboardModalScreen[str | None]):
+    BINDINGS = [("escape", "close", "Close"), ("q", "close", "Close")]
+
+    def __init__(self, rule_id: str, records: tuple[LearningRecord, ...]) -> None:
+        super().__init__()
+        self.rule_id = rule_id
+        self.records = records
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="learning-history-box"):
+            yield Static(f"{self.rule_id} Matcher learning history", markup=False)
+            if not self.records:
+                yield Static("No local learning history for this Rule.", markup=False)
+            else:
+                yield ListView(
+                    *[ListItem(Label(self._record_text(record))) for record in self.records],
+                    id="learning-history-list",
+                )
+            with Horizontal():
+                yield Button("Clear suppression for selected", id="clear-suppression")
+                yield Button("Close", id="close")
+
+    def on_mount(self) -> None:
+        super().on_mount()
+        if self.records:
+            self.query_one("#learning-history-list", ListView).index = 0
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "clear-suppression":
+            self.dismiss(self._selected_fingerprint())
+        else:
+            self.dismiss(None)
+
+    def action_close(self) -> None:
+        self.dismiss(None)
+
+    def _selected_fingerprint(self) -> str | None:
+        if not self.records:
+            return None
+        view = self.query_one("#learning-history-list", ListView)
+        if view.index is None or not 0 <= view.index < len(self.records):
+            return None
+        record = self.records[view.index]
+        return record.candidate_fingerprint if record.decision == "suppressed" else None
+
+    @staticmethod
+    def _record_text(record: LearningRecord) -> str:
+        condition = describe_match(RuleMatch(**record.candidate))
+        metrics = (
+            f"semantic={record.semantic_confidence} candidate={record.candidate_confidence} "
+            f"safe={record.safe_probability} exclusive={record.exclusive_probability}"
+        )
+        model = f" · model={record.model}" if record.model else ""
+        return f"{record.last_seen_at}  {record.decision}{model}\n  candidate: {condition}\n  {metrics}"
 
 
 class RoutingRuleEditorScreen(KeyboardModalScreen[RoutingRule | None]):
@@ -273,6 +505,13 @@ class RoutingRuleEditorScreen(KeyboardModalScreen[RoutingRule | None]):
                                 yield Label(f"{option.title}: {option.description}")
                                 value = current_options.get(option.key, option.default)
                                 yield Input(str(value), id=f"recipe-option-{spec.runtime_recipe}-{option.key}")
+                yield Label("Matcher learning mode")
+                yield Select(
+                    [(mode.value.title(), mode.value) for mode in LearningMode],
+                    value=rule.learning.value if rule is not None else LearningMode.REVIEW.value,
+                    allow_blank=False,
+                    id="routing-rule-learning",
+                )
                 yield Label("Source folder scope (comma-separated, blank means all folders)")
                 yield Input(", ".join(rule.source_folders) if rule else "", id="routing-rule-scope")
                 yield Label("Action")
@@ -329,6 +568,12 @@ class RoutingRuleEditorScreen(KeyboardModalScreen[RoutingRule | None]):
         recipe_fields.display = rule_type is RuleType.RECIPE
         action_value = self.query_one("#routing-rule-action", Select).value
         action = RuleAction(action_value) if isinstance(action_value, str) else RuleAction.MOVE
+        learning_select = self.query_one("#routing-rule-learning", Select)
+        learning_select.display = rule_type is not RuleType.HEADER
+        if rule_type is RuleType.HEADER:
+            learning_select.value = LearningMode.OFF.value
+        elif action is RuleAction.DELETE and learning_select.value == LearningMode.AUTO.value:
+            learning_select.value = LearningMode.REVIEW.value
         self.query_one("#destination-fields", Vertical).display = action is RuleAction.MOVE
         self.query_one("#delete-warning", Static).display = action is RuleAction.DELETE
         advanced = self.query_one("#recipe-advanced", Checkbox).value
@@ -380,6 +625,7 @@ class RoutingRuleEditorScreen(KeyboardModalScreen[RoutingRule | None]):
         description = None
         match_at = None
         match = None
+        learning = LearningMode.OFF
         match_any: tuple[RuleMatch, ...] = ()
         recipe = None
         options: dict[str, object] = {}
@@ -414,6 +660,10 @@ class RoutingRuleEditorScreen(KeyboardModalScreen[RoutingRule | None]):
             if self.rule is not None and self.rule.type is RuleType.RECIPE:
                 match_any = self.rule.match_any
 
+        learning_value = self.query_one("#routing-rule-learning", Select).value
+        if not isinstance(learning_value, str):
+            raise ValueError("Choose a Matcher learning mode.")
+        learning = LearningMode.OFF if rule_type is RuleType.HEADER else LearningMode(learning_value)
         return RoutingRule(
             id=rule_id,
             enabled=self.query_one("#routing-rule-enabled", Checkbox).value,
@@ -422,6 +672,7 @@ class RoutingRuleEditorScreen(KeyboardModalScreen[RoutingRule | None]):
             destination=destination,
             description=description,
             match_at=match_at,
+            learning=learning,
             match=match,
             source_folders=source_folders,
             match_any=match_any,
@@ -444,6 +695,7 @@ class RoutingRuleEditorScreen(KeyboardModalScreen[RoutingRule | None]):
             fallback_destination=self.rules.fallback_destination,
             default_match_at=self.rules.default_match_at,
             evidence=self.rules.evidence,
+            learning_policy=self.rules.learning_policy,
         )
 
 

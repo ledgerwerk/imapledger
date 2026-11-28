@@ -8,10 +8,13 @@ from imapledger.message import MailMessage
 from imapledger.routing_actions import RuleAction
 from imapledger.routing_evaluator import SemanticRoutingEvaluator
 from imapledger.routing_models import (
+    ClassificationMethod,
     EvaluationState,
+    MatcherOrigin,
     RoutingAction,
     RoutingRule,
     RuleEvidenceSettings,
+    RuleMatcher,
     RuleSet,
     RuleType,
 )
@@ -198,6 +201,7 @@ def test_no_match_stays_in_place_and_selected_rule_does_not_use_fallback(monkeyp
 
     assert full_plan.winner_rule_id is None
     assert full_plan.destination is None
+    assert full_plan.classification_method is ClassificationMethod.JEV
     assert full_plan.action is RoutingAction.KEEP_IN_PLACE
     assert selected_plan.mode == "single-rule"
     assert selected_plan.rule_results[0].rule_id == "invoice"
@@ -225,6 +229,131 @@ def test_deterministic_header_rule_needs_no_model_request(monkeypatch: pytest.Mo
     assert plan.destination == "INBOX.Development"
 
 
+def test_matcher_fast_path_does_not_construct_jev(monkeypatch: pytest.MonkeyPatch) -> None:
+    import imapledger.routing_evaluator as evaluator_module
+
+    constructions = 0
+
+    def forbidden_jev():
+        nonlocal constructions
+        constructions += 1
+        raise AssertionError("JEV must not be constructed for a Matcher hit")
+
+    monkeypatch.setattr(evaluator_module, "Jev", forbidden_jev)
+    matcher = RuleMatcher(
+        "news-sender",
+        True,
+        MatcherOrigin.MANUAL,
+        RuleMatch(from_address="sender@example.org"),
+    )
+    rule = RoutingRule(
+        "newsletter",
+        True,
+        RuleType.SEMANTIC,
+        destination="INBOX.Newsletters",
+        definition="Recurring newsletter mail",
+        matchers=(matcher,),
+    )
+
+    with SemanticRoutingEvaluator() as evaluator:
+        plan = evaluator.plan("INBOX.Archive", _message(), RuleSet((rule,)))
+
+    assert constructions == 0
+    assert plan.classification_method is ClassificationMethod.MATCHER
+    assert plan.winner_matcher_id == "news-sender"
+    assert plan.model is None
+    assert plan.request_id is None
+
+
+def test_global_matcher_tier_beats_higher_priority_semantic_rule(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeJev({})
+    _install_jev(monkeypatch, fake)
+    matcher_rule = RoutingRule(
+        "newsletter",
+        True,
+        RuleType.HEADER,
+        destination="INBOX.Newsletters",
+        action=RuleAction.MOVE,
+        matchers=(
+            RuleMatcher("news-sender", True, MatcherOrigin.MANUAL, RuleMatch(from_address="sender@example.org")),
+        ),
+    )
+
+    with SemanticRoutingEvaluator() as evaluator:
+        plan = evaluator.plan(
+            "INBOX.Archive",
+            _message(),
+            RuleSet((_semantic("invoice", "INBOX.Invoices"), matcher_rule)),
+        )
+
+    assert fake.calls == []
+    assert plan.winner_rule_id == "newsletter"
+    assert [item.state for item in plan.rule_results] == [EvaluationState.SKIPPED, EvaluationState.MATCH]
+    assert "skipped" in (plan.rule_results[0].detail or "")
+    assert plan.rule_results[1].matcher_ids == ("news-sender",)
+
+
+def test_conflicting_matchers_report_every_hit_and_first_rule_wins(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeJev({})
+    _install_jev(monkeypatch, fake)
+    invoice = RoutingRule(
+        "invoice",
+        True,
+        RuleType.HEADER,
+        destination="INBOX.Invoices",
+        action=RuleAction.MOVE,
+        matchers=(RuleMatcher("shared-domain", True, MatcherOrigin.MANUAL, RuleMatch(from_domain="example.org")),),
+    )
+    newsletter = RoutingRule(
+        "newsletter",
+        True,
+        RuleType.HEADER,
+        destination="INBOX.Newsletters",
+        action=RuleAction.MOVE,
+        matchers=(
+            RuleMatcher("exact-sender", True, MatcherOrigin.MANUAL, RuleMatch(from_address="sender@example.org")),
+        ),
+    )
+
+    with SemanticRoutingEvaluator() as evaluator:
+        plan = evaluator.plan("INBOX.Archive", _message(), RuleSet((invoice, newsletter)))
+
+    assert fake.calls == []
+    assert plan.winner_rule_id == "invoice"
+    assert plan.winner_matcher_id == "shared-domain"
+    assert [result.matcher_ids for result in plan.rule_results] == [("shared-domain",), ("exact-sender",)]
+
+
+def test_stale_learned_matcher_is_ignored_and_jev_fallback_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    rule = _semantic("invoice", "INBOX.Invoices")
+    stale = RuleMatcher(
+        "learned-sender",
+        True,
+        MatcherOrigin.LEARNED,
+        RuleMatch(from_address="sender@example.org"),
+        learned_for="sha256:" + "0" * 64,
+    )
+    rule = RoutingRule(
+        rule.id,
+        rule.enabled,
+        rule.type,
+        destination=rule.destination,
+        definition=rule.definition,
+        match_at=rule.match_at,
+        learning=rule.learning,
+        matchers=(stale,),
+    )
+    fake = FakeJev({_semantic_key("invoice"): 0.99})
+    _install_jev(monkeypatch, fake)
+
+    with SemanticRoutingEvaluator() as evaluator:
+        plan = evaluator.plan("INBOX.Archive", _message(), RuleSet((rule,)))
+
+    assert len(fake.calls) == 1
+    assert plan.winner_rule_id == "invoice"
+    assert plan.classification_method is ClassificationMethod.JEV
+
+
 def test_deterministic_recipe_match_skips_model_questions(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = FakeJev({})
     _install_jev(monkeypatch, fake)
@@ -243,7 +372,7 @@ def test_deterministic_recipe_match_skips_model_questions(monkeypatch: pytest.Mo
 
     assert fake.calls == []
     assert plan.winner_rule_id == "spam-fast-path"
-    assert plan.rule_results[0].detail == "deterministic matcher match"
+    assert plan.rule_results[0].detail == "matched by deterministic Matcher"
 
 
 def test_recipe_model_exception_produces_error_and_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -312,5 +441,5 @@ def test_deterministic_matcher_on_semantic_rule_skips_model_evaluation(monkeypat
 
     assert fake.calls == []
     assert plan.rule_results[0].state is EvaluationState.MATCH
-    assert plan.rule_results[0].detail == "deterministic matcher match"
+    assert plan.rule_results[0].detail == "matched by deterministic Matcher"
     assert plan.winner_rule_id == "invoice"

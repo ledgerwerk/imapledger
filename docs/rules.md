@@ -1,16 +1,16 @@
 # Unified routing rules
 
-`rules.toml` uses schema 4 for batch runs, exact-message evaluation, and learning. It is the only user-facing mail automation configuration. Rules run in file order, and the first enabled matching rule wins. If no rule matches, mail remains in its current folder.
+`rules.toml` uses schema 5 for batch runs, exact-message evaluation, deterministic Matchers, and learning. It is the only user-facing mail automation configuration. Rules run in file order, and the first enabled matching Rule wins. If no Rule matches, mail remains in its current folder. Schema-4 files require explicit migration with `imapledger rule migrate`.
 
 Rules apply to all selectable source folders by default. Set `source_folders` to restrict one rule. Config Ledger is excluded from routing sources and destinations. Rule IDs are ordinary identifiers: `id = "spam"` has no reserved behavior and can be edited, reordered, disabled, or removed. An absent or empty rules file creates no rule and performs no automatic action.
 
 ## Rule types and actions
 
-| Type       | Behavior                                                                                                                              |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `semantic` | Match a description using the semantic evaluator and optional `match_at` threshold. Safe deterministic matchers can also be attached. |
-| `header`   | Match deterministic message-header fields without a model call. At least one matcher is required.                                     |
-| `recipe`   | Use a named evaluator from the shared recipe catalog, optionally with recipe-specific options.                                        |
+| Type       | Behavior                                                                                                                                  |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `semantic` | Run the global deterministic Matcher tier first, then use the semantic evaluator and optional `match_at` threshold if no Matcher matches. |
+| `header`   | Match deterministic message-header fields without a model call. At least one matcher is required.                                         |
+| `recipe`   | Use a named evaluator from the shared recipe catalog, optionally with recipe-specific options.                                            |
 
 A rule action is one of:
 
@@ -20,9 +20,9 @@ A rule action is one of:
 
 No action or destination is inferred from the rule ID. The model can provide evidence for matching, but cannot choose an action or destination or perform an IMAP operation.
 
-`match_any` is OR across matcher tables. Fields within one matcher are AND. Supported matcher fields include `from_address`, `from_domain`, `return_path`, `return_path_domain`, `list_id`, `auto_submitted`, `subject`, and `subject_prefix`. Values are normalized where appropriate, and subject comparisons are case-insensitive. There are no regular expressions or message-authored actions.
+A Rule owns stable, independently manageable Matchers. Each Matcher has an ID, enabled state, provenance (`manual`, `learned`, or `migrated`), and one condition. Fields inside a condition are AND; enabled Matchers attached to one Rule are OR. Supported fields include `from_address`, `from_domain`, `return_path`, `return_path_domain`, `list_id`, `auto_submitted`, `subject`, and `subject_prefix`. Values are normalized where appropriate, and subject comparisons are case-insensitive. There are no regular expressions or message-authored actions.
 
-Semantic rules can combine `match_any` with a required description. If a deterministic matcher matches, it can match without an unnecessary model request. Otherwise the semantic evaluator uses `match_at`, or `rules.default_match_at` when `match_at` is omitted. The default threshold is `0.90`.
+All enabled applicable Matchers are checked globally before semantic JEV evaluation. The first matching Rule in file order wins, and JEV is not constructed when a Matcher resolves the message. If no Matcher matches, semantic and recipe Rules use one bundled JEV fallback. Stale learned Matchers remain visible and active; revalidation updates their learned-for fingerprint after you review the changed Rule definition.
 
 ## Recipe catalog and Spam / scam
 
@@ -40,14 +40,23 @@ Recipes materialize ordinary ordered rules. The recipe ID (`spam`) identifies th
 
 The recipe exposes threshold options including `legitimate_veto_at`, `phishing_match_at`, `identity_deception_at`, `unsolicited_bulk_at`, `action_safe_at`, and `provider_junk_support_at`. Defaults are conservative. Use `rule recipe show spam` to inspect the option descriptions and defaults. A recipe match uses the configured rule action, like any other match.
 
-## Schema-4 example
+## Schema-5 example
 
 The default rules file is `$XDG_CONFIG_HOME/imapledger/rules.toml`, or `~/.config/imapledger/rules.toml` when `XDG_CONFIG_HOME` is unset. A custom `--config PATH` uses the sibling `rules.toml`.
 
 ```toml
 [rules]
-schema = 4
+schema = 5
 default_match_at = 0.90
+
+
+[rules.learning]
+default_mode = "review"
+min_semantic_confidence = 0.95
+min_candidate_confidence = 0.90
+min_safe_probability = 0.95
+min_exclusive_probability = 0.95
+max_learning_calls_per_run = 20
 
 [rules.evidence]
 trusted_authserv_ids = ["mx.example.org"]
@@ -72,15 +81,21 @@ enabled = true
 type = "header"
 action = "move"
 destination = "INBOX.System"
-match_any = [{ from_address = "mailer-daemon@example.org" }]
+
+[[rules.rule.matcher]]
+id = "daemon"
+enabled = true
+origin = "manual"
+from_address = "mailer-daemon@example.org"
 
 [[rules.rule]]
 id = "receipts"
 enabled = true
 type = "semantic"
 action = "keep"
-description = "Purchase receipts and order confirmations"
+definition = "Purchase receipts and order confirmations"
 match_at = 0.93
+learning = "auto"
 ```
 
 Only add trusted evidence identifiers after verifying that the named receiver or provider inserts them. Authentication results and headers are otherwise untrusted message evidence. Source and destination mailbox names are exact and server-specific. imapledger does not create folders. MOVE requires server support; no COPY and EXPUNGE fallback is used.
@@ -92,15 +107,22 @@ imapledger rule list
 imapledger rule show spam
 imapledger rule add receipts --type semantic --action move \
   --destination INBOX.Receipts --description "Purchase receipts and order confirmations"
-imapledger rule edit receipts --match from_domain=shop.example.org
-imapledger rule move receipts up
-imapledger rule test receipts --folder INBOX --uid 43724
+imapledger rule edit receipts --learning auto
+imapledger rule matcher list receipts
+imapledger rule matcher add receipts --id shop-receipts --from-domain shop.example.org
+imapledger rule matcher disable receipts shop-receipts
+imapledger rule matcher revalidate receipts learned-1234
 imapledger rule evaluate --folder INBOX --uid 43724
 imapledger rule learn receipts --folder INBOX --uid 43724 --preview
+imapledger rule learning receipts
+imapledger rule matcher remove receipts learned-1234 --suppress
+imapledger rule learning receipts --clear-suppression sha256:<candidate-fingerprint>
 imapledger rule remove receipts
 ```
 
-`rule add` creates a global rule unless `--source-folder` is supplied. Repeat `--match field=value` to add OR alternatives. `rule test` evaluates one rule; `rule evaluate` evaluates the ordered rule set. Both name one exact folder and UID and are read-only. Learning can add one safe deterministic matcher to an existing semantic rule after fit, safety, duplicate, conflict, and stale-fingerprint checks. It changes the rules file only and never moves the example message.
+`rule add` creates a global Rule unless `--source-folder` is supplied. A Rule's enabled Matchers are checked globally before JEV fallback. Conditions within one Matcher are AND; Matchers attached to a Rule are OR. `rule evaluate` reports the classifier, Matcher provenance, skipped semantic evaluations, and JEV details for one exact folder and UID without applying actions. Matcher `add` creates a manual Matcher locally and does not call JEV. Learned Matchers record their Rule-definition fingerprint; they remain active but show stale status after relevant Rule changes until you explicitly revalidate them.
+
+Learning modes are `off`, `review`, and `auto`. Review is the default. Auto mode only accepts candidates above the configured confidence, generalization-safety, and competing-Rule-exclusivity thresholds; DELETE Rules never automatically activate a learned Matcher. The local cache and history database defaults to `$XDG_STATE_HOME/imapledger/learning.sqlite3`, or `~/.local/state/imapledger/learning.sqlite3`. Removing a learned Matcher with `--suppress` prevents that candidate from being proposed again. Use `rule learning` to inspect history and `--clear-suppression` to reverse that choice.
 
 ## Preview, apply, and deletion safety
 
@@ -119,17 +141,17 @@ Preview is read-only. Apply performs source and destination preflight and asks f
 
 ## Explicit migration
 
-Schema-1, schema-2, and schema-3 rules files require explicit conversion:
+Schema-1, schema-2, schema-3, and schema-4 rules files require explicit conversion:
 
 ```bash
 imapledger rule migrate --preview
 imapledger rule migrate --apply
 ```
 
-The preview reports the source schema, converted rules, and warnings without writing. Schema-2 fallback destinations are dropped because unmatched mail now stays in place. Older Spam rule types become ordinary recipe rules. If migration would create any Delete rule, `--apply` also requires `--allow-delete`. Applying a rules-only migration writes schema 4 to `rules.toml`.
+The preview reports the source schema, converted rules, and warnings without writing. Schema-2 fallback destinations are dropped because unmatched mail now stays in place. Older Spam rule types become ordinary recipe rules. If migration would create any Delete rule, `--apply` also requires `--allow-delete`. Schema-4 `match_any` conditions become identified `migrated` Matchers, and existing Rule behavior is preserved. Applying a rules-only migration writes schema 5 to `rules.toml`.
 
 Legacy `[spam]` configuration is also migration-only. Normal configuration loading rejects it with guidance to run `rule migrate`. When an old Spam action is configured, migration can transfer its destination, source folders, thresholds, and trusted evidence to a regular Spam recipe rule. It does not create a Spam rule if no old Spam action was configured. Legacy `not_spam` and `review` actions are not migrated automatically; create separate rules if that behavior is still wanted. Review preview warnings carefully. If the migration includes a Delete action, the configuration migration also requires `--allow-delete` to apply. See [configuration](configuration.md) for details.
 
 ## TUI workbench
 
-Run `imapledger ui` and press `R` to open the Rules workbench. An empty ruleset explains that no automatic actions are configured. The workbench supports searchable, category-filtered recipe discovery, rule scope and action editing, advanced recipe options, TOML preview, ordering, enable/disable, read-only tests, full-pipeline evaluation, explicit rules migration, and confirmed rule removal. Delete actions remain subject to separate authorization when applying. See [Interactive console](ui.md).
+Run `imapledger ui` and press `R` to open the Rules workbench. An empty ruleset explains that no automatic actions are configured. The workbench supports recipe discovery, Rule editing and ordering, learning modes, Matcher provenance and stale state, manual Matcher lifecycle operations, learned Matcher revalidation, learning history/suppression, TOML preview, read-only tests, full-pipeline evaluation, explicit migration, and confirmed removal. Delete actions remain subject to separate authorization when applying. See [Interactive console](ui.md).

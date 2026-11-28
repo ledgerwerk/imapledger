@@ -16,9 +16,12 @@ from imapledger.routing_config import (
     write_routing_rules,
 )
 from imapledger.routing_models import (
+    LearningMode,
+    MatcherOrigin,
     RoutingModelError,
     RoutingRule,
     RuleEvidenceSettings,
+    RuleMatcher,
     RuleSet,
     RuleType,
 )
@@ -85,7 +88,10 @@ def test_schema_four_rules_round_trip_with_evidence_recipes_actions_and_order(tm
     assert 'action = "move"' in serialized
     assert 'action = "keep"' in serialized
     assert "[rules.evidence]" in serialized
-    assert 'match_any = [{ list_id = "weekly.example.com" }, { from_address = "news@example.org" }]' in serialized
+    assert "[[rules.rule.matcher]]" in serialized
+    assert 'id = "migrated-001"' in serialized
+    assert 'origin = "migrated"' in serialized
+    assert 'list_id = "weekly.example.com"' in serialized
 
 
 def test_multiline_semantic_description_round_trips_through_rules_toml(
@@ -112,8 +118,8 @@ def test_multiline_semantic_description_round_trips_through_rules_toml(
 def test_semantic_spam_id_is_not_special_and_empty_rules_are_safe(tmp_path: Path) -> None:
     path = tmp_path / "rules.toml"
     path.write_text(
-        '[rules]\nschema = 4\n\n[[rules.rule]]\nid = "spam"\ntype = "semantic"\n'
-        'description = "Spam the canned meat"\ndestination = "INBOX.Food"\n',
+        '[rules]\nschema = 5\n\n[[rules.rule]]\nid = "spam"\n'
+        'definition = "Spam the canned meat"\ndestination = "INBOX.Food"\n',
         encoding="utf-8",
     )
 
@@ -127,8 +133,8 @@ def test_semantic_spam_id_is_not_special_and_empty_rules_are_safe(tmp_path: Path
 
 def test_move_destination_shorthand_is_inferred_and_rendered_explicitly() -> None:
     rules = load_routing_rules_from_text(
-        '[rules]\nschema = 4\n\n[[rules.rule]]\nid = "newsletter"\ntype = "semantic"\n'
-        'description = "newsletter"\ndestination = "INBOX.Newsletter"\n'
+        '[rules]\nschema = 5\n\n[[rules.rule]]\nid = "newsletter"\n'
+        'definition = "newsletter"\ndestination = "INBOX.Newsletter"\n'
     )
 
     assert rules.rules[0].action is RuleAction.MOVE
@@ -138,43 +144,32 @@ def test_move_destination_shorthand_is_inferred_and_rendered_explicitly() -> Non
 @pytest.mark.parametrize(
     ("rule_text", "error"),
     [
-        ('id = "x"\ntype = "semantic"\naction = "keep"', "requires a description"),
+        ('id = "x"\naction = "keep"', "requires at least one Matcher"),
         (
-            'id = "x"\ntype = "semantic"\naction = "move"\ndescription = "x"\nmatch_at = 1.1',
+            'id = "x"\naction = "move"\ndestination = "INBOX.X"\ndefinition = "x"\nmatch_at = 1.1',
             "between 0 and 1",
         ),
-        ('id = "x"\ntype = "header"\naction = "keep"', "requires at least one matcher"),
-        ('id = "x"\ntype = "recipe"\naction = "keep"', "requires a valid recipe ID"),
-        ('id = "x"\ntype = "semantic"\ndescription = "x"', "requires an action or destination"),
+        ('id = "x"\ndefinition = "x"', "requires an action or destination"),
         (
-            'id = "x"\ntype = "semantic"\naction = "keep"\ndescription = "x"\ndestination = "X"',
+            'id = "x"\naction = "keep"\ndestination = "X"\ndefinition = "x"',
             "must not have a destination",
         ),
         (
-            'id = "x"\ntype = "semantic"\naction = "delete"\ndestination = "X"\ndescription = "x"',
+            'id = "x"\naction = "delete"\ndestination = "X"\ndefinition = "x"',
             "must not have a destination",
         ),
-        ('id = "x"\ntype = "semantic"\naction = "move"\ndescription = "x"', "requires a non-empty destination"),
+        ('id = "x"\naction = "move"\ndefinition = "x"', "requires a non-empty destination"),
+        (
+            'id = "x"\naction = "delete"\nlearning = "auto"\ndefinition = "x"',
+            "DELETE rules cannot use automatic Matcher learning",
+        ),
     ],
 )
-def test_schema_four_validation_rejects_invalid_rules(tmp_path: Path, rule_text: str, error: str) -> None:
+def test_schema_five_validation_rejects_invalid_rules(tmp_path: Path, rule_text: str, error: str) -> None:
     path = tmp_path / "rules.toml"
-    path.write_text(f"[rules]\nschema = 4\n\n[[rules.rule]]\n{rule_text}\n", encoding="utf-8")
+    path.write_text(f"[rules]\nschema = 5\n\n[[rules.rule]]\n{rule_text}\n", encoding="utf-8")
 
     with pytest.raises(RoutingConfigError, match=error):
-        load_routing_rules(path)
-
-
-def test_recipe_config_rejects_unsupported_options(tmp_path: Path) -> None:
-    path = tmp_path / "rules.toml"
-    path.write_text(
-        '[rules]\nschema = 4\n\n[[rules.rule]]\nid = "spam"\ntype = "recipe"\n'
-        'recipe = "spam"\naction = "keep"\n\n[rules.rule.options]\n'
-        "delete_safe_at = 0.88\n",
-        encoding="utf-8",
-    )
-
-    with pytest.raises(RoutingConfigError, match="unknown Spam recipe option"):
         load_routing_rules(path)
 
 
@@ -188,16 +183,79 @@ def load_routing_rules_from_text(text: str) -> RuleSet:
     return RuleSet(tuple(_parse_routing_rule(value, index) for index, value in enumerate(table.get("rule", []), 1)))
 
 
+def test_recipe_config_rejects_unsupported_options(tmp_path: Path) -> None:
+    path = tmp_path / "rules.toml"
+    path.write_text(
+        '[rules]\nschema = 5\n\n[[rules.rule]]\nid = "spam"\nrecipe = "spam"\n'
+        'action = "keep"\noptions = { delete_safe_at = 0.88 }\n',
+        encoding="utf-8",
+    )
+
+    with pytest.raises(RoutingConfigError, match="unknown Spam recipe option"):
+        load_routing_rules(path)
+
+
 def test_duplicate_rule_ids_are_rejected(tmp_path: Path) -> None:
     path = tmp_path / "rules.toml"
     path.write_text(
-        '[rules]\nschema = 4\n\n[[rules.rule]]\nid = "same"\ntype = "header"\naction = "keep"\n'
-        'match_any = [{ from_domain = "one.example" }]\n\n[[rules.rule]]\nid = "same"\n'
-        'type = "header"\naction = "keep"\nmatch_any = [{ from_domain = "two.example" }]\n',
+        '[rules]\nschema = 5\n\n[[rules.rule]]\nid = "same"\naction = "keep"\n'
+        '[[rules.rule.matcher]]\nid = "one"\nenabled = true\norigin = "manual"\nfrom_domain = "one.example"\n'
+        '\n[[rules.rule]]\nid = "same"\naction = "keep"\n'
+        '[[rules.rule.matcher]]\nid = "two"\nenabled = true\norigin = "manual"\nfrom_domain = "two.example"\n',
         encoding="utf-8",
     )
     with pytest.raises(RoutingConfigError, match="duplicate rule id"):
         load_routing_rules(path)
+
+
+def test_matcher_ids_conditions_and_learned_staleness_are_enforced() -> None:
+    from dataclasses import replace
+
+    rule = RoutingRule(
+        "newsletter",
+        True,
+        RuleType.SEMANTIC,
+        action=RuleAction.KEEP,
+        definition="Recurring newsletter mail",
+        learning=LearningMode.AUTO,
+    )
+    learned = RuleMatcher(
+        "learned-12345678",
+        True,
+        MatcherOrigin.LEARNED,
+        RuleMatch(from_address="news@example.org"),
+        learned_for=rule.classification_fingerprint(),
+    )
+    rule = replace(rule, matchers=(learned,))
+
+    assert not learned.is_stale(rule)
+    changed = replace(rule, definition="Editorial newsletters only", description="Editorial newsletters only")
+    assert learned.is_stale(changed)
+    delete_rule = replace(rule, action=RuleAction.DELETE, destination=None, learning=LearningMode.REVIEW)
+    assert learned.is_stale(delete_rule)
+    manual = RuleMatcher("manual-news", True, MatcherOrigin.MANUAL, learned.match)
+    assert not manual.is_stale(changed)
+
+
+def test_duplicate_matcher_conditions_across_rules_are_rejected() -> None:
+    condition = RuleMatch(from_address="same@example.org")
+    first = RoutingRule(
+        "first",
+        True,
+        RuleType.HEADER,
+        action=RuleAction.KEEP,
+        matchers=(RuleMatcher("first-match", True, MatcherOrigin.MANUAL, condition),),
+    )
+    second = RoutingRule(
+        "second",
+        True,
+        RuleType.HEADER,
+        action=RuleAction.KEEP,
+        matchers=(RuleMatcher("second-match", True, MatcherOrigin.MANUAL, condition),),
+    )
+
+    with pytest.raises(RoutingModelError, match="duplicate matcher condition across rules"):
+        RuleSet((first, second))
 
 
 def test_fingerprint_tracks_rule_behavior_and_shared_evidence() -> None:
@@ -300,6 +358,31 @@ def test_move_destinations_and_config_store_protection_ignore_keep_delete() -> N
         ).validate_destinations("INBOX.News", config_store_folder="INBOX.Config")
 
 
+def test_schema_four_migration_preserves_matchers_as_migrated(tmp_path: Path) -> None:
+    path = tmp_path / "rules.toml"
+    path.write_text(
+        "[rules]\nschema = 4\ndefault_match_at = 0.88\n\n[[rules.rule]]\n"
+        'id = "newsletter"\ntype = "semantic"\naction = "move"\ndestination = "INBOX.News"\n'
+        'description = "Recurring newsletters"\n'
+        'match_any = [{ from_address = "news@example.org" }, '
+        '{ list_id = "weekly.example.org" }]\n',
+        encoding="utf-8",
+    )
+
+    preview = migrate_legacy_rules(path)
+    rule = preview.rules.rules[0]
+
+    assert preview.source_schema == 4
+    assert [matcher.id for matcher in rule.matchers] == ["migrated-001", "migrated-002"]
+    assert all(matcher.origin.value == "migrated" for matcher in rule.matchers)
+    assert rule.definition == "Recurring newsletters"
+    assert rule.learning.value == "review"
+
+    applied = migrate_legacy_rules(path, apply=True)
+    assert load_routing_rules(path) == applied.rules
+    assert "schema = 5" in path.read_text(encoding="utf-8")
+
+
 def test_schema_three_migration_converts_spam_to_an_ordinary_recipe(tmp_path: Path) -> None:
     path = tmp_path / "rules.toml"
     original = (
@@ -326,7 +409,7 @@ def test_schema_three_migration_converts_spam_to_an_ordinary_recipe(tmp_path: Pa
     applied = migrate_legacy_rules(path, apply=True)
     assert applied.applied is True
     assert load_routing_rules(path) == applied.rules
-    assert "schema = 4" in path.read_text(encoding="utf-8")
+    assert "schema = 5" in path.read_text(encoding="utf-8")
 
 
 def test_schema_one_migration_converts_rules_and_schema_two_match_to_match_any(tmp_path: Path) -> None:

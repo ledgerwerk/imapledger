@@ -12,7 +12,14 @@ from pyjev.results import BundleResult, NoulResult
 from .evidence import MailboxContext, MessageEvidence, build_jev_state, build_message_evidence
 from .message import MailMessage
 from .routing_config import rules_fingerprint
-from .routing_models import EvaluationState, RoutingModelError, RoutingPlan, RuleEvaluation, RuleSet, RuleType
+from .routing_models import (
+    ClassificationMethod,
+    EvaluationState,
+    RoutingModelError,
+    RoutingPlan,
+    RuleEvaluation,
+    RuleSet,
+)
 from .rule_recipes import RuleRecipe, get_runtime_recipe
 from .rule_recipes.spam import SpamRecipe
 
@@ -21,8 +28,8 @@ class RoutingEvaluationError(ValueError):
     """A routing decision could not be evaluated safely."""
 
 
-class SemanticRoutingEvaluator:
-    """Evaluate ordered semantic, deterministic, and recipe rules in one model bundle."""
+class RoutingEvaluator:
+    """Classify with a global deterministic Matcher pass and one JEV fallback bundle."""
 
     def __init__(
         self,
@@ -38,18 +45,25 @@ class SemanticRoutingEvaluator:
         if config is not None and "spam" not in self._recipes:
             self._recipes["spam"] = SpamRecipe(decision_path=config)
         self._jev: Jev | None = None
+        self._open = False
 
-    def __enter__(self) -> SemanticRoutingEvaluator:
-        jev = Jev()
-        jev.__enter__()
-        self._jev = jev
+    def __enter__(self) -> RoutingEvaluator:
+        self._open = True
         return self
 
     def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
         jev = self._jev
         self._jev = None
+        self._open = False
         if jev is not None:
             jev.__exit__(exc_type, exc, tb)
+
+    def _jev_client(self) -> Jev:
+        if self._jev is None:
+            jev = Jev()
+            jev.__enter__()
+            self._jev = jev
+        return self._jev
 
     def fingerprint(self, rules: RuleSet) -> str:
         return rules_fingerprint(rules)
@@ -62,7 +76,7 @@ class SemanticRoutingEvaluator:
         *,
         rule_scope: str | None = None,
     ) -> RoutingPlan:
-        if self._jev is None:
+        if not self._open:
             raise RuntimeError("routing evaluator is not open")
         try:
             rules.validate_destinations(folder, config_store_folder=self._config_store_folder)
@@ -75,25 +89,60 @@ class SemanticRoutingEvaluator:
                 raise RoutingEvaluationError(f"enabled rule not found for source {folder}: {rule_scope}")
             candidates = (candidate,)
 
-        deterministic_matches = {
-            rule.id
+        matcher_hits = tuple(
+            (rule, hits)
             for rule in candidates
-            if rule.type in {RuleType.SEMANTIC, RuleType.RECIPE}
-            and any(matcher.matches(message) for matcher in rule.match_any)
-        }
+            if (
+                hits := tuple(
+                    matcher
+                    for matcher in rule.enabled_matchers(rules.default_match_at)
+                    if matcher.match.matches(message)
+                )
+            )
+        )
+        if matcher_hits:
+            hits_by_rule = {rule.id: hits for rule, hits in matcher_hits}
+            winner, winner_hits = matcher_hits[0]
+            evaluations = tuple(
+                RuleEvaluation(
+                    rule.id,
+                    EvaluationState.MATCH
+                    if rule.id in hits_by_rule
+                    else (EvaluationState.SKIPPED if rule.has_jev_fallback else EvaluationState.NO_MATCH),
+                    detail=(
+                        "matched by deterministic Matcher"
+                        if rule.id in hits_by_rule
+                        else "semantic evaluation skipped because a deterministic Matcher resolved the message"
+                        if rule.has_jev_fallback
+                        else None
+                    ),
+                    matcher_ids=tuple(matcher.id for matcher in hits_by_rule.get(rule.id, ())),
+                )
+                for rule in candidates
+            )
+            return RoutingPlan(
+                folder=folder,
+                uid=message.uid,
+                rule_results=evaluations,
+                winner_rule_id=winner.id,
+                destination=winner.destination,
+                configured_action=winner.action,
+                rule_scope=rule_scope,
+                mode="full" if rule_scope is None else "single-rule",
+                rules_fingerprint=self.fingerprint(rules),
+                classification_method=ClassificationMethod.MATCHER,
+                winner_matcher_id=winner_hits[0].id,
+            )
+
         question_keys: dict[str, dict[str, str]] = {}
         questions: dict[str, NoulDecision] = {}
         recipe_errors: dict[str, str] = {}
-        unresolved = tuple(
-            rule
-            for rule in candidates
-            if rule.type in {RuleType.SEMANTIC, RuleType.RECIPE} and rule.id not in deterministic_matches
-        )
-        for rule in unresolved:
+        semantic_candidates = tuple(rule for rule in candidates if rule.has_jev_fallback)
+        for rule in semantic_candidates:
             try:
-                if rule.type is RuleType.SEMANTIC:
+                if rule.definition is not None:
                     key = _semantic_question_key(rule.id)
-                    questions[key] = _semantic_question(rule.id, rule.description)
+                    questions[key] = _semantic_question(rule.id, rule.definition)
                     question_keys[rule.id] = {"semantic": key}
                 else:
                     recipe = self._recipe_for_rule(rule)
@@ -115,17 +164,15 @@ class SemanticRoutingEvaluator:
         model: str | None = None
         request_id: str | None = None
         model_error: str | None = None
-        if unresolved:
+        if questions:
             evidence = build_message_evidence(
                 message,
                 context=self._context,
                 trusted_authserv_ids=rules.evidence.trusted_authserv_ids,
                 trusted_provider_headers=rules.evidence.trusted_provider_headers,
             )
-        if questions:
             try:
-                assert evidence is not None
-                result = self._jev.evaluate(
+                result = self._jev_client().evaluate(
                     BundleDecision(name="imapledger-routing", questions=questions),
                     state=build_jev_state(evidence, message),
                 )
@@ -135,31 +182,21 @@ class SemanticRoutingEvaluator:
 
         evaluations: list[RuleEvaluation] = []
         for rule in candidates:
-            if rule.type is RuleType.HEADER:
-                matched = any(matcher.matches(message) for matcher in rule.match_any)
-                evaluations.append(
-                    RuleEvaluation(
-                        rule.id,
-                        EvaluationState.MATCH if matched else EvaluationState.NO_MATCH,
-                        detail="deterministic header match" if matched else None,
-                    )
-                )
-                continue
-            if rule.id in deterministic_matches:
-                evaluations.append(RuleEvaluation(rule.id, EvaluationState.MATCH, detail="deterministic matcher match"))
-                continue
             if rule.id in recipe_errors:
                 evaluations.append(RuleEvaluation(rule.id, EvaluationState.ERROR, detail=recipe_errors[rule.id]))
                 continue
             if model_error is not None and question_keys.get(rule.id):
                 evaluations.append(RuleEvaluation(rule.id, EvaluationState.ERROR, detail=model_error))
                 continue
-            if rule.type is RuleType.SEMANTIC:
+            if rule.definition is not None:
                 key = question_keys[rule.id]["semantic"]
                 probability = probabilities[key]
                 threshold = rule.match_at if rule.match_at is not None else rules.default_match_at
                 state = EvaluationState.MATCH if probability >= threshold else EvaluationState.NO_MATCH
                 evaluations.append(RuleEvaluation(rule.id, state, confidence=probability))
+                continue
+            if not rule.has_jev_fallback:
+                evaluations.append(RuleEvaluation(rule.id, EvaluationState.NO_MATCH))
                 continue
             if evidence is None:
                 evaluations.append(
@@ -181,11 +218,7 @@ class SemanticRoutingEvaluator:
                 )
             except Exception as exc:
                 evaluations.append(
-                    RuleEvaluation(
-                        rule.id,
-                        EvaluationState.ERROR,
-                        detail=str(exc) or exc.__class__.__name__,
-                    )
+                    RuleEvaluation(rule.id, EvaluationState.ERROR, detail=str(exc) or exc.__class__.__name__)
                 )
 
         result_set = tuple(evaluations)
@@ -202,19 +235,19 @@ class SemanticRoutingEvaluator:
                 None,
             )
         )
-        destination = winner.destination if winner is not None else None
         return RoutingPlan(
             folder=folder,
             uid=message.uid,
             rule_results=result_set,
             winner_rule_id=winner.id if winner is not None else None,
-            destination=destination,
+            destination=winner.destination if winner is not None else None,
             configured_action=winner.action if winner is not None else None,
             rule_scope=rule_scope,
             mode="full" if rule_scope is None else "single-rule",
             rules_fingerprint=self.fingerprint(rules),
             model=model,
             request_id=request_id,
+            classification_method=ClassificationMethod.JEV if questions else ClassificationMethod.NONE,
         )
 
     def _recipe_for_rule(self, rule) -> RuleRecipe:
@@ -223,6 +256,9 @@ class SemanticRoutingEvaluator:
         if rule.recipe in self._recipes:
             return self._recipes[rule.recipe]
         return get_runtime_recipe(rule.recipe)
+
+
+SemanticRoutingEvaluator = RoutingEvaluator
 
 
 def _semantic_question_key(rule_id: str) -> str:

@@ -13,7 +13,13 @@ from rich.text import Text
 from .application.doctor import DoctorOperation, DoctorRequest
 from .application.progress import ProgressOperation
 from .application.rule_run import RuleEvaluationOperation, RuleRunOperation, RuleRunRequest
-from .application.rules import RuleLearningOperation, RuleMigrationOperation
+from .application.rules import (
+    LearningHistoryOperation,
+    MatcherManagementOperation,
+    RuleLearningOperation,
+    RuleMigrationOperation,
+    matcher_values,
+)
 from .config import (
     AuthSource,
     ConfigError,
@@ -41,6 +47,7 @@ from .credentials import (
     resolve_credential,
 )
 from .evidence import redact_urls
+from .learning_store import default_learning_path
 from .mailbox import (
     FolderCatalog,
     FolderInfo,
@@ -50,7 +57,7 @@ from .mailbox import (
     ScopedMailbox,
 )
 from .processing_engine import ProcessedMessage, ProcessingError
-from .progress_store import ProgressStoreError, default_progress_path
+from .progress_store import ProgressStoreError, account_identity_key, default_progress_path
 from .routing_actions import RuleAction
 from .routing_config import (
     RoutingConfigError,
@@ -58,7 +65,7 @@ from .routing_config import (
     routing_rules_path_for_config,
     write_routing_rules,
 )
-from .routing_models import RoutingRule, RuleEvidenceSettings, RuleType
+from .routing_models import LearningMode, RoutingPlan, RoutingRule, RuleEvidenceSettings, RuleType
 from .routing_models import RuleSet as RoutingRuleSet
 from .routing_rule_service import RoutingRuleService
 from .rule_recipes import get_recipe, list_recipes, materialize_recipe
@@ -73,6 +80,8 @@ rule_app = typer.Typer(help="Manage ordered mail rules and their actions.")
 app.add_typer(rule_app, name="rule")
 recipe_app = typer.Typer(help="Discover and add rules from the shared recipe catalog.")
 rule_app.add_typer(recipe_app, name="recipe")
+matcher_app = typer.Typer(help="Manage deterministic Matchers attached to routing Rules.")
+rule_app.add_typer(matcher_app, name="matcher")
 progress_app = typer.Typer(help="Inspect and reset resumable routing progress.")
 app.add_typer(progress_app, name="progress")
 mail_app = typer.Typer(help="Deprecated category-classification commands.")
@@ -440,7 +449,7 @@ def _legacy_config_migration(
 
     console.print(f"legacy config: {config}", markup=False)
     console.print(f"rules: {rules_path}", markup=False)
-    console.print(f"schema: {source_schema} -> 4", markup=False)
+    console.print(f"schema: {source_schema} -> 5", markup=False)
     console.print(f"converted rules: {len(migrated_rules.rules)}", markup=False)
     for warning in warnings:
         console.print(f"warning: {warning}", markup=False)
@@ -450,7 +459,7 @@ def _legacy_config_migration(
         console.print("Migration applied.", markup=False)
     else:
         console.print(
-            "Preview only. Re-run with --apply to write schema-4 rules and remove [spam] from config.",
+            "Preview only. Re-run with --apply to write schema-5 rules and remove [spam] from config.",
             markup=False,
         )
     return True
@@ -458,7 +467,7 @@ def _legacy_config_migration(
 
 @rule_app.command("migrate")
 def rule_migrate(
-    apply: bool = typer.Option(False, "--apply", help="Write the schema-4 conversion to config and rules."),
+    apply: bool = typer.Option(False, "--apply", help="Write the schema-5 conversion to config and rules."),
     preview: bool = typer.Option(False, "--preview", help="Preview the conversion without writing."),
     allow_delete: bool = typer.Option(False, "--allow-delete", help="Authorize migration that creates a DELETE rule"),
     config: Path = typer.Option(default_config_path(), "--config", help="Configuration file"),  # noqa: B008
@@ -483,12 +492,12 @@ def rule_migrate(
         err_console.print(f"Rules error: {exc}", markup=False)
         raise typer.Exit(2) from exc
     console.print(f"rules: {path}", markup=False)
-    console.print(f"schema: {result.source_schema} -> 4", markup=False)
+    console.print(f"schema: {result.source_schema} -> 5", markup=False)
     console.print(f"converted rules: {len(result.rules.rules)}", markup=False)
     for warning in result.warnings:
         console.print(f"warning: {warning}", markup=False)
     console.print(
-        "Migration applied." if apply else "Preview only. Re-run with --apply to write schema-4 rules.",
+        "Migration applied." if apply else "Preview only. Re-run with --apply to write schema-5 rules.",
         markup=False,
     )
 
@@ -623,15 +632,20 @@ def rule_list(
         console.print("No mail rules are configured. No automatic mail actions will run.", markup=False)
         return
     table = Table(title="Ordered mail rules")
-    for column in ("Order", "Enabled", "ID", "Type", "Recipe", "Action", "Destination", "Scope"):
+    for column in ("Order", "Enabled", "ID", "Classifier", "Matchers", "Learning", "Action", "Destination", "Scope"):
         table.add_column(column)
     for order, rule in enumerate(rules.rules, start=1):
+        active = sum(
+            matcher.enabled and not matcher.is_stale(rule, rules.default_match_at) for matcher in rule.matchers
+        )
+        classifier = "JEV + Matchers" if rule.has_jev_fallback else "Matchers only"
         table.add_row(
             str(order),
             "yes" if rule.enabled else "no",
             rule.id,
-            rule.type.value,
-            rule.recipe or "-",
+            classifier,
+            f"{active}/{len(rule.matchers)} active",
+            rule.learning.value,
             rule.action.value.upper(),
             rule.destination or "-",
             ", ".join(rule.source_folders) if rule.source_folders else "All folders",
@@ -652,20 +666,27 @@ def rule_show(
         raise typer.Exit(2)
     console.print(f"id: {rule.id}", markup=False)
     console.print(f"enabled: {str(rule.enabled).lower()}", markup=False)
-    console.print(f"type: {rule.type.value}", markup=False)
-    if rule.recipe is not None:
-        console.print(f"recipe: {rule.recipe}", markup=False)
+    console.print(f"classifier: {'JEV + Matchers' if rule.has_jev_fallback else 'Matchers only'}", markup=False)
+    console.print(f"learning: {rule.learning.value}", markup=False)
     console.print(f"action: {rule.action.value}", markup=False)
     console.print(f"destination: {rule.destination or '-'}", markup=False)
     console.print(f"scope: {', '.join(rule.source_folders) if rule.source_folders else 'all folders'}", markup=False)
     if rule.description is not None:
-        console.print(f"description: {_safe_text(rule.description)}", markup=False)
+        console.print(f"definition: {_safe_text(rule.description)}", markup=False)
+        threshold = rule.match_at if rule.match_at is not None else rules.default_match_at
+        console.print(f"JEV threshold: {threshold:g}", markup=False)
+    if rule.recipe is not None:
+        console.print(f"recipe compatibility: {rule.recipe}", markup=False)
     if rule.options:
         console.print(f"options: {dict(rule.options)}", markup=False)
-    if rule.match_any:
-        console.print("match any:", markup=False)
-        for matcher in rule.match_any:
-            console.print(f"  - {describe_match(matcher)}", markup=False)
+    console.print(f"Matchers: {len(rule.matchers)}", markup=False)
+    for matcher in rule.matchers:
+        stale = matcher.is_stale(rule, rules.default_match_at)
+        state = "stale" if stale else "enabled" if matcher.enabled else "disabled"
+        console.print(
+            f"  {state:<8} {matcher.origin.value:<8} {matcher.id:<24} {describe_match(matcher.match)}",
+            markup=False,
+        )
 
 
 @rule_app.command("add")
@@ -679,6 +700,7 @@ def rule_add(
     matcher_values: list[str] = typer.Option([], "--match", help="Matcher field=value; repeat for OR alternatives"),  # noqa: B008
     source_folders: list[str] = typer.Option([], "--source-folder", help="Restrict rule scope; repeatable"),  # noqa: B008
     match_at: float | None = typer.Option(None, "--match-at", min=0, max=1, help="Semantic match threshold"),
+    learning_mode: LearningMode | None = typer.Option(None, "--learning", help="Learning mode: off, review, or auto"),  # noqa: B008
     option_values: list[str] = typer.Option([], "--option", help="Recipe option key=value; repeatable"),  # noqa: B008
     config: Path = typer.Option(default_config_path(), "--config", help="Configuration file"),  # noqa: B008
 ) -> None:
@@ -694,6 +716,7 @@ def rule_add(
             recipe=recipe,
             options=_parse_recipe_options(option_values),
             match_at=match_at,
+            learning=learning_mode,
             source_folders=tuple(source_folders),
             match_any=_parse_rule_matchers(matcher_values),
         )
@@ -736,6 +759,7 @@ def rule_edit(
     source_folders: list[str] = typer.Option([], "--source-folder", help="Replace source scope; repeatable"),  # noqa: B008
     global_scope: bool = typer.Option(False, "--global", help="Make the rule apply to all folders"),
     match_at: float | None = typer.Option(None, "--match-at", min=0, max=1, help="Semantic match threshold"),
+    learning_mode: LearningMode | None = typer.Option(None, "--learning", help="Learning mode: off, review, or auto"),  # noqa: B008
     option_values: list[str] = typer.Option([], "--option", help="Replace recipe options with key=value values"),  # noqa: B008
     enable: bool = typer.Option(False, "--enable", help="Enable the rule"),
     disable: bool = typer.Option(False, "--disable", help="Disable the rule"),
@@ -769,6 +793,7 @@ def rule_edit(
             options=_parse_recipe_options(option_values) if option_values else current.options,
             match_at=match_at if match_at is not None else current.match_at,
             match_any=matchers,
+            learning=learning_mode if learning_mode is not None else current.learning,
             source_folders=scope,
         )
         result = service.update(rule_id, replacement)
@@ -905,6 +930,21 @@ def _execute_rule_run(
             f"deleted={run.deleted_count} kept={run.kept_count} no_match={run.no_match_count} errors={run.error_count}",
             markup=False,
         )
+    reports = [folder_result.report for _, folder_result in result.results]
+    matcher_hits = sum(report.matcher_classifications for report in reports)
+    jev_calls = sum(report.jev_classifications for report in reports)
+    jev_avoided = sum(report.jev_avoided for report in reports)
+    learning_calls = sum(report.learning_calls for report in reports)
+    new_matchers = sum(report.new_matchers for report in reports)
+    review_suggestions = sum(report.review_suggestions for report in reports)
+    rejected_candidates = sum(report.rejected_candidates for report in reports)
+    deferred_learning = sum(report.deferred_learning for report in reports)
+    console.print(
+        f"Classification telemetry: Matcher hits={matcher_hits} JEV classifications={jev_calls} "
+        f"JEV avoided={jev_avoided}; learning calls={learning_calls} new Matchers={new_matchers} "
+        f"review suggestions={review_suggestions} rejected={rejected_candidates} deferred={deferred_learning}",
+        markup=False,
+    )
     if not apply:
         console.print("Preview only. No mailbox or per-message progress state was changed.", markup=False)
     if any(message.outcome in {"error", "blocked"} for _, message in result.messages):
@@ -1070,6 +1110,310 @@ def rule_learn(
     console.print(f"Saved matcher to rule {result.changed_rule_id}", markup=False)
 
 
+@matcher_app.command("list")
+def rule_matcher_list(
+    rule_id: str = typer.Argument(..., help="Rule whose Matchers to list"),
+    config: Path = typer.Option(default_config_path(), "--config", help="Configuration file"),  # noqa: B008
+) -> None:
+    """List a Rule's Matchers with enabled, disabled, and stale state."""
+    try:
+        operation = MatcherManagementOperation(RoutingRuleService(routing_rules_path_for_config(config)))
+        rows = operation.list(rule_id)
+    except (RoutingConfigError, OSError) as exc:
+        err_console.print(f"Rules error: {exc}", markup=False)
+        raise typer.Exit(2) from exc
+    table = Table("ID", "STATE", "ORIGIN", "CONDITION")
+    for row in rows:
+        table.add_row(row.matcher.id, row.state, row.matcher.origin.value, row.description)
+    console.print(table)
+
+
+@matcher_app.command("show")
+def rule_matcher_show(
+    rule_id: str = typer.Argument(...),
+    matcher_id: str = typer.Argument(...),
+    config: Path = typer.Option(default_config_path(), "--config", help="Configuration file"),  # noqa: B008
+) -> None:
+    """Show Matcher provenance, condition, and learned-definition fingerprint."""
+    try:
+        row = next(
+            item
+            for item in MatcherManagementOperation(RoutingRuleService(routing_rules_path_for_config(config))).list(
+                rule_id
+            )
+            if item.matcher.id == matcher_id
+        )
+    except (RoutingConfigError, OSError, StopIteration) as exc:
+        err_console.print(f"Matcher not found: {rule_id}/{matcher_id}", markup=False)
+        raise typer.Exit(2) from exc
+    console.print(f"Rule: {row.rule_id}", markup=False)
+    console.print(f"Matcher: {row.matcher.id}", markup=False)
+    console.print(f"State: {row.state}", markup=False)
+    console.print(f"Origin: {row.matcher.origin.value}", markup=False)
+    console.print(f"Condition: {row.description}", markup=False)
+    if row.matcher.learned_for is not None:
+        console.print(f"Learned for: {row.matcher.learned_for}", markup=False)
+
+
+def _matcher_fields(
+    from_address: str | None,
+    from_domain: str | None,
+    return_path: str | None,
+    return_path_domain: str | None,
+    list_id: str | None,
+    auto_submitted: str | None,
+    subject: str | None,
+    subject_prefix: str | None,
+) -> dict[str, str]:
+    return {
+        key: value
+        for key, value in {
+            "from_address": from_address,
+            "from_domain": from_domain,
+            "return_path": return_path,
+            "return_path_domain": return_path_domain,
+            "list_id": list_id,
+            "auto_submitted": auto_submitted,
+            "subject": subject,
+            "subject_prefix": subject_prefix,
+        }.items()
+        if value is not None
+    }
+
+
+@matcher_app.command("add")
+def rule_matcher_add(
+    rule_id: str = typer.Argument(...),
+    matcher_id: str = typer.Option(..., "--id", help="Stable Matcher ID"),
+    from_address: str | None = typer.Option(None, "--from-address"),
+    from_domain: str | None = typer.Option(None, "--from-domain"),
+    return_path: str | None = typer.Option(None, "--return-path"),
+    return_path_domain: str | None = typer.Option(None, "--return-path-domain"),
+    list_id: str | None = typer.Option(None, "--list-id"),
+    auto_submitted: str | None = typer.Option(None, "--auto-submitted"),
+    subject: str | None = typer.Option(None, "--subject"),
+    subject_prefix: str | None = typer.Option(None, "--subject-prefix"),
+    config: Path = typer.Option(default_config_path(), "--config", help="Configuration file"),  # noqa: B008
+) -> None:
+    """Add a manual Matcher without calling JEV."""
+    try:
+        match = matcher_values(
+            _matcher_fields(
+                from_address,
+                from_domain,
+                return_path,
+                return_path_domain,
+                list_id,
+                auto_submitted,
+                subject,
+                subject_prefix,
+            )
+        )
+        operation = MatcherManagementOperation(RoutingRuleService(routing_rules_path_for_config(config)))
+        result = operation.add(rule_id, matcher_id, match)
+    except (RoutingConfigError, ValueError, OSError) as exc:
+        err_console.print(f"Matcher error: {exc}", markup=False)
+        raise typer.Exit(2) from exc
+    console.print(result.detail, markup=False)
+
+
+@matcher_app.command("edit")
+def rule_matcher_edit(
+    rule_id: str = typer.Argument(...),
+    matcher_id: str = typer.Argument(...),
+    replacement_id: str | None = typer.Option(None, "--id", help="Replace the Matcher ID"),
+    disabled: bool = typer.Option(False, "--disabled", help="Save the Matcher disabled"),
+    from_address: str | None = typer.Option(None, "--from-address"),
+    from_domain: str | None = typer.Option(None, "--from-domain"),
+    return_path: str | None = typer.Option(None, "--return-path"),
+    return_path_domain: str | None = typer.Option(None, "--return-path-domain"),
+    list_id: str | None = typer.Option(None, "--list-id"),
+    auto_submitted: str | None = typer.Option(None, "--auto-submitted"),
+    subject: str | None = typer.Option(None, "--subject"),
+    subject_prefix: str | None = typer.Option(None, "--subject-prefix"),
+    config: Path = typer.Option(default_config_path(), "--config", help="Configuration file"),  # noqa: B008
+) -> None:
+    """Edit a Matcher condition; changing a learned condition makes it manual."""
+    try:
+        operation = MatcherManagementOperation(RoutingRuleService(routing_rules_path_for_config(config)))
+        current = next(item.matcher for item in operation.list(rule_id) if item.matcher.id == matcher_id)
+        fields = current.match.as_dict()
+        fields.update(
+            _matcher_fields(
+                from_address,
+                from_domain,
+                return_path,
+                return_path_domain,
+                list_id,
+                auto_submitted,
+                subject,
+                subject_prefix,
+            )
+        )
+        result = operation.update(
+            rule_id,
+            matcher_id,
+            replacement_id or matcher_id,
+            matcher_values(fields),
+            enabled=current.enabled and not disabled,
+        )
+    except (RoutingConfigError, ValueError, OSError, StopIteration) as exc:
+        err_console.print(f"Matcher error: {exc}", markup=False)
+        raise typer.Exit(2) from exc
+    console.print(result.detail, markup=False)
+
+
+@matcher_app.command("enable")
+def rule_matcher_enable(
+    rule_id: str = typer.Argument(...),
+    matcher_id: str = typer.Argument(...),
+    config: Path = typer.Option(default_config_path(), "--config", help="Configuration file"),  # noqa: B008
+) -> None:
+    """Enable a Matcher."""
+    _set_matcher_enabled(rule_id, matcher_id, True, config)
+
+
+@matcher_app.command("disable")
+def rule_matcher_disable(
+    rule_id: str = typer.Argument(...),
+    matcher_id: str = typer.Argument(...),
+    config: Path = typer.Option(default_config_path(), "--config", help="Configuration file"),  # noqa: B008
+) -> None:
+    """Disable a Matcher."""
+    _set_matcher_enabled(rule_id, matcher_id, False, config)
+
+
+def _set_matcher_enabled(rule_id: str, matcher_id: str, enabled: bool, config: Path) -> None:
+    try:
+        operation = MatcherManagementOperation(RoutingRuleService(routing_rules_path_for_config(config)))
+        result = operation.set_enabled(rule_id, matcher_id, enabled)
+    except (RoutingConfigError, OSError) as exc:
+        err_console.print(f"Matcher error: {exc}", markup=False)
+        raise typer.Exit(2) from exc
+    console.print(result.detail, markup=False)
+
+
+@matcher_app.command("remove")
+def rule_matcher_remove(
+    rule_id: str = typer.Argument(...),
+    matcher_id: str = typer.Argument(...),
+    suppress: bool = typer.Option(
+        False,
+        "--suppress",
+        help="Prevent automatic re-learning of a deleted learned Matcher",
+    ),
+    config: Path = typer.Option(default_config_path(), "--config", help="Configuration file"),  # noqa: B008
+    learning_db: Path = typer.Option(default_learning_path(), "--learning-db", help="Local learning history database"),  # noqa: B008
+) -> None:
+    """Remove a Matcher, optionally recording a learned-pattern suppression."""
+    try:
+        settings = load_settings(config) if suppress else None
+        operation = MatcherManagementOperation(
+            RoutingRuleService(routing_rules_path_for_config(config)),
+            account_key=account_identity_key(settings) if settings is not None else "default",
+            learning_path=learning_db,
+        )
+        result = operation.remove(rule_id, matcher_id, suppress=suppress)
+    except (ConfigError, RoutingConfigError, OSError, ValueError) as exc:
+        err_console.print(f"Matcher error: {exc}", markup=False)
+        raise typer.Exit(2) from exc
+    console.print(result.detail, markup=False)
+
+
+@matcher_app.command("revalidate")
+def rule_matcher_revalidate(
+    rule_id: str = typer.Argument(...),
+    matcher_id: str = typer.Argument(...),
+    config: Path = typer.Option(default_config_path(), "--config", help="Configuration file"),  # noqa: B008
+) -> None:
+    """Revalidate a learned Matcher against the Rule's current classification definition."""
+    try:
+        operation = MatcherManagementOperation(RoutingRuleService(routing_rules_path_for_config(config)))
+        result = operation.revalidate(rule_id, matcher_id)
+    except (RoutingConfigError, OSError, ValueError) as exc:
+        err_console.print(f"Matcher error: {exc}", markup=False)
+        raise typer.Exit(2) from exc
+    console.print(result.detail, markup=False)
+
+
+@rule_app.command("learning")
+def rule_learning_history(
+    rule_id: str | None = typer.Argument(None, help="Filter history to one Rule"),
+    limit: int = typer.Option(100, "--limit", min=1, max=1000),
+    clear_suppression: str | None = typer.Option(
+        None,
+        "--clear-suppression",
+        help="Candidate fingerprint to unsuppress",
+    ),
+    config: Path = typer.Option(default_config_path(), "--config", help="Configuration file"),  # noqa: B008
+    learning_db: Path = typer.Option(default_learning_path(), "--learning-db", help="Local learning history database"),  # noqa: B008
+) -> None:
+    """Show local Matcher learning history or clear one candidate suppression."""
+    try:
+        settings = load_settings(config)
+        history = LearningHistoryOperation(account_identity_key(settings), learning_path=learning_db)
+        if clear_suppression is not None:
+            if rule_id is None:
+                raise typer.BadParameter("RULE is required with --clear-suppression")
+            rules = load_routing_rules(routing_rules_path_for_config(config))
+            rule = next((item for item in rules.rules if item.id == rule_id), None)
+            if rule is None:
+                raise RoutingConfigError(f"rule not found: {rule_id}")
+            cleared = history.clear_suppression(
+                rule_id=rule_id,
+                classification_fingerprint=rule.classification_fingerprint(rules.default_match_at),
+                candidate_fingerprint=clear_suppression,
+            )
+            console.print("Suppression cleared." if cleared else "No matching suppression found.", markup=False)
+            return
+        rows = history.history(rule_id, limit=limit)
+    except (ConfigError, RoutingConfigError, ValueError) as exc:
+        err_console.print(f"Learning history error: {exc}", markup=False)
+        raise typer.Exit(2) from exc
+    for row in rows:
+        console.print(
+            f"{row.last_seen_at}  {row.rule_id}  {row.decision}  "
+            f"{describe_match(matcher_values(row.candidate))}  candidate={row.candidate_fingerprint}",
+            markup=False,
+        )
+        metrics = (
+            f"semantic={row.semantic_confidence} candidate={row.candidate_confidence} "
+            f"safe={row.safe_probability} exclusive={row.exclusive_probability}"
+        )
+        console.print(f"  {metrics}", markup=False)
+
+
+def _print_classification_explanation(plan: RoutingPlan, rules: RoutingRuleSet) -> None:
+    console.print(f"Classification method: {plan.classification_method.value}", markup=False)
+    if plan.winner_matcher_id is not None and plan.winner_rule_id is not None:
+        rule = next((item for item in rules.rules if item.id == plan.winner_rule_id), None)
+        matcher = (
+            next(
+                (item for item in rule.matchers if item.id == plan.winner_matcher_id),
+                None,
+            )
+            if rule is not None
+            else None
+        )
+        if matcher is not None:
+            console.print(f"Matcher: {matcher.id} ({matcher.origin.value})", markup=False)
+            console.print(f"Condition: {describe_match(matcher.match)}", markup=False)
+        console.print("JEV: skipped; deterministic Matcher resolved this message", markup=False)
+    elif plan.classification_method.value == "jev":
+        metadata = f" model={plan.model}" if plan.model is not None else ""
+        console.print(f"JEV: evaluated{metadata}", markup=False)
+    else:
+        console.print("JEV: not needed", markup=False)
+    for result in plan.rule_results:
+        confidence = f" confidence={result.confidence:.3f}" if result.confidence is not None else ""
+        detail = f" detail={result.detail}" if result.detail is not None else ""
+        matcher_ids = f" matchers={','.join(result.matcher_ids)}" if result.matcher_ids else ""
+        console.print(
+            f"  {result.rule_id}: {result.state.value}{confidence}{matcher_ids}{detail}",
+            markup=False,
+        )
+
+
 @rule_app.command("evaluate")
 def rule_evaluate(
     folder: str = typer.Option(..., "--folder", help="Folder containing the exact message UID"),
@@ -1120,9 +1464,7 @@ def rule_evaluate(
         f"destination={plan.destination or '-'}",
         markup=False,
     )
-    for result in plan.rule_results:
-        confidence = f" confidence={result.confidence:.3f}" if result.confidence is not None else ""
-        console.print(f"  {result.rule_id}: {result.state.value}{confidence}", markup=False)
+    _print_classification_explanation(plan, rules)
     console.print("Read-only; no actions were executed.", markup=False)
 
 
@@ -1183,9 +1525,7 @@ def rule_test(
         f"destination={plan.destination or '-'}",
         markup=False,
     )
-    for result in plan.rule_results:
-        confidence = f" confidence={result.confidence:.3f}" if result.confidence is not None else ""
-        console.print(f"  {result.rule_id}: {result.state.value}{confidence}", markup=False)
+    _print_classification_explanation(plan, rules)
     console.print("Read-only; no actions were executed.", markup=False)
 
 

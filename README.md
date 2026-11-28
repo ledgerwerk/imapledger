@@ -1,6 +1,6 @@
 # imapledger
 
-imapledger is a security-scoped IMAP routing tool. Schema-4 ordered rules are the only mail automation model. A rule can use deterministic header matching, semantic matching, or a shared recipe, and its action is `move`, `keep`, or `delete`. No rules means no automatic mail actions.
+imapledger is a security-scoped IMAP routing tool. Schema-5 ordered Rules with first-class deterministic Matchers and JEV fallback are the only mail automation model. Rules own Matchers and actions (`move`, `keep`, or `delete`). No rules means no automatic mail actions.
 
 ## Safety model
 
@@ -97,7 +97,7 @@ Example `rules.toml`:
 
 ```toml
 [rules]
-schema = 4
+schema = 5
 default_match_at = 0.90
 
 [[rules.rule]]
@@ -119,10 +119,14 @@ enabled = true
 type = "header"
 action = "move"
 destination = "INBOX.System"
-match_any = [{ from_address = "mailer-daemon@example.org" }]
+[[rules.rule.matcher]]
+id = "daemon"
+enabled = true
+origin = "manual"
+from_address = "mailer-daemon@example.org"
 ```
 
-Rules are evaluated from top to bottom. `match_any` is OR across matcher tables, and fields inside one matcher are AND. Semantic rules use a description and optional `match_at` threshold. Header rules use deterministic fields without a model call. Recipe rules use the shared catalog. A matching `keep` action is terminal, just like `move` and `delete`.
+All enabled applicable Matchers are checked before JEV. The first matching Rule in file order wins, and JEV is constructed only when no Matcher matches. Fields in one Matcher condition are AND; enabled Matchers on a Rule are OR. Matchers carry stable IDs and `manual`, `learned`, or `migrated` provenance. A Rule may use JEV fallback, deterministic Matchers only, or a recipe. A matching `keep` action is terminal, just like `move` and `delete`.
 
 Trusted evidence is configured in the rules file only after verifying the exact receiver or provider:
 
@@ -133,6 +137,8 @@ trusted_provider_headers = ["X-Verified-Junk"]
 ```
 
 See [unified rules](docs/rules.md) for the complete schema, matching, recipe options, learning, and migration behavior.
+
+Manage deterministic conditions with `imapledger rule matcher list/add/edit/enable/disable/remove/revalidate`. Learning mode is per Rule (`off`, `review`, or `auto`, with `review` as the default). `imapledger rule learning` inspects local decisions and clears a candidate suppression. The learning store is separate from the rules file and defaults under `$XDG_STATE_HOME/imapledger/learning.sqlite3`.
 
 ## Preview and apply
 
@@ -152,7 +158,7 @@ The local SQLite progress database records resumable runs and safe per-UID outco
 
 ## Migrate older configuration
 
-Normal runtime configuration no longer accepts `[spam]`. Run explicit migration to inspect older schema-1 through schema-3 rule files and legacy Spam configuration:
+Normal runtime configuration no longer accepts `[spam]`. Run explicit migration to inspect older schema-1 through schema-4 rule files and legacy Spam configuration:
 
 ```bash
 imapledger rule migrate --preview
@@ -165,7 +171,7 @@ Migration previews do not write files. Review every warning before applying. Leg
 
 The optional Config Ledger stores readable snapshots of small configuration files in an existing IMAP folder. Snapshots are not encrypted and are not a secret store. See [configuration ledger](docs/config-store.md).
 
-Launch `imapledger ui` for mailbox browsing, rule evaluation, batch preview/apply, progress, diagnostics, and the Rules workbench. Press `R` to manage ordinary rules and browse the searchable, category-filtered recipe catalog. The workbench supports scope, actions, recipe options, TOML preview, ordering, tests, migration, and confirmed rule removal. System setup edits connection and credential settings only. See [interactive console](docs/ui.md).
+Launch `imapledger ui` for mailbox browsing, rule evaluation, batch preview/apply, progress, diagnostics, and the Rules workbench. Press `R` to manage Rules, browse the searchable recipe catalog, and open each Rule's Matcher center for provenance, stale state, manual Matcher edits, lifecycle actions, and learning history. The workbench supports learning modes, scope, actions, recipe options, TOML preview, ordering, tests, and migration. System setup edits connection and credential settings only. See [interactive console](docs/ui.md).
 
 ## Troubleshooting and privacy
 

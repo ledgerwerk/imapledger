@@ -1,15 +1,28 @@
 from __future__ import annotations
 
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 
+from rich.console import Console
 from typer.testing import CliRunner
 
 from imapledger import cli
 from imapledger.config import ImapSettings, Settings, load_settings, write_settings
 from imapledger.routing_actions import RuleAction
 from imapledger.routing_config import load_routing_rules, routing_rules_path_for_config
-from imapledger.routing_models import RuleType
+from imapledger.routing_models import (
+    ClassificationMethod,
+    EvaluationState,
+    MatcherOrigin,
+    RoutingPlan,
+    RoutingRule,
+    RuleEvaluation,
+    RuleMatcher,
+    RuleSet,
+    RuleType,
+)
+from imapledger.rules import RuleMatch
 
 
 def _write_config(path: Path) -> None:
@@ -155,7 +168,7 @@ def test_rule_apply_passes_explicit_delete_authorization(tmp_path: Path, monkeyp
 
         def run(self, _request, *, password, event_callback=None, on_result=None):
             assert password == "secret"
-            return SimpleNamespace(progress=(), messages=())
+            return SimpleNamespace(progress=(), messages=(), results=())
 
     monkeypatch.setattr(cli, "RuleRunOperation", FakeRuleRunOperation)
     runner = CliRunner()
@@ -176,6 +189,7 @@ def test_rule_apply_passes_explicit_delete_authorization(tmp_path: Path, monkeyp
     assert without_authorization.exit_code == 0, without_authorization.output
     assert with_authorization.exit_code == 0, with_authorization.output
     assert authorizations == [False, True]
+    assert "Classification telemetry:" in without_authorization.output
 
 
 def test_rule_move_reorders_ordinary_rules(tmp_path: Path) -> None:
@@ -286,3 +300,121 @@ def test_rule_migrate_requires_delete_authorization_for_legacy_delete(tmp_path: 
     )
     assert authorized.exit_code == 0, authorized.output
     assert load_routing_rules(rules_path).rules[0].action is RuleAction.DELETE
+
+
+def test_manual_matcher_cli_lifecycle(tmp_path: Path) -> None:
+    config = tmp_path / "config.toml"
+    _write_config(config)
+    runner = CliRunner()
+    added_rule = runner.invoke(
+        cli.app,
+        [
+            "rule",
+            "add",
+            "updates",
+            "--type",
+            "semantic",
+            "--action",
+            "keep",
+            "--description",
+            "Product updates",
+            "--learning",
+            "auto",
+            "--config",
+            str(config),
+        ],
+    )
+    assert added_rule.exit_code == 0, added_rule.output
+
+    added = runner.invoke(
+        cli.app,
+        [
+            "rule",
+            "matcher",
+            "add",
+            "updates",
+            "--id",
+            "sender",
+            "--from-address",
+            "updates@example.org",
+            "--config",
+            str(config),
+        ],
+    )
+    assert added.exit_code == 0, added.output
+    listed = runner.invoke(cli.app, ["rule", "matcher", "list", "updates", "--config", str(config)])
+    assert listed.exit_code == 0, listed.output
+    assert "sender" in listed.output and "manual" in listed.output
+    assert "from=updates@example.org" in listed.output
+
+    edited = runner.invoke(
+        cli.app,
+        [
+            "rule",
+            "matcher",
+            "edit",
+            "updates",
+            "sender",
+            "--from-address",
+            "new@example.org",
+            "--config",
+            str(config),
+        ],
+    )
+    assert edited.exit_code == 0, edited.output
+    disabled = runner.invoke(cli.app, ["rule", "matcher", "disable", "updates", "sender", "--config", str(config)])
+    assert disabled.exit_code == 0, disabled.output
+    shown = runner.invoke(cli.app, ["rule", "show", "updates", "--config", str(config)])
+    assert shown.exit_code == 0, shown.output
+    assert "disabled" in shown.output and "new@example.org" in shown.output
+    assert "learning: auto" in shown.output
+    removed = runner.invoke(cli.app, ["rule", "matcher", "remove", "updates", "sender", "--config", str(config)])
+    assert removed.exit_code == 0, removed.output
+    assert load_routing_rules(routing_rules_path_for_config(config)).rules[0].matchers == ()
+
+
+def test_cli_explain_identifies_matcher_provenance_and_skipped_jev(monkeypatch) -> None:
+    matcher = RuleMatcher(
+        "sender",
+        True,
+        MatcherOrigin.MANUAL,
+        RuleMatch(from_address="updates@example.org"),
+    )
+    rule = RoutingRule(
+        id="updates",
+        enabled=True,
+        type=RuleType.SEMANTIC,
+        action=RuleAction.KEEP,
+        description="Product updates",
+        matchers=(matcher,),
+    )
+    rules = RuleSet((rule,))
+    plan = RoutingPlan(
+        folder="INBOX",
+        uid=12,
+        rule_results=(
+            RuleEvaluation(
+                "updates",
+                EvaluationState.MATCH,
+                detail="matched by deterministic Matcher",
+                matcher_ids=("sender",),
+            ),
+        ),
+        winner_rule_id="updates",
+        destination=None,
+        mode="full",
+        rules_fingerprint="rules-fingerprint",
+        configured_action=RuleAction.KEEP,
+        classification_method=ClassificationMethod.MATCHER,
+        winner_matcher_id="sender",
+    )
+    output = StringIO()
+    monkeypatch.setattr(cli, "console", Console(file=output, width=120))
+
+    cli._print_classification_explanation(plan, rules)
+
+    text = output.getvalue()
+    assert "Classification method: matcher" in text
+    assert "Matcher: sender (manual)" in text
+    assert "Condition: from=updates@example.org" in text
+    assert "JEV: skipped" in text

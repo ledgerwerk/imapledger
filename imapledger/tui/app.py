@@ -41,7 +41,14 @@ from ..application import (
     RuleRunRequest,
 )
 from ..application.clean import CleanResult as RuleRunFolderResult
-from ..application.rules import RuleLearningOperation, RuleLearningPreview, RuleMigrationOperation, RuleMigrationPreview
+from ..application.rules import (
+    LearningHistoryOperation,
+    MatcherManagementOperation,
+    RuleLearningOperation,
+    RuleLearningPreview,
+    RuleMigrationOperation,
+    RuleMigrationPreview,
+)
 from ..config import AuthSource, Settings, write_settings
 from ..config_errors import ConfigLedgerError, SensitiveConfigError
 from ..config_ledger import ConfigLedger, ConfigPullPreview
@@ -59,15 +66,16 @@ from ..mailbox import FolderInfo, MessageSort, ProcessingMailbox
 from ..message import MailSummary
 from ..preflight import SourcePreflightResult, preflight_source
 from ..processing_engine import ProcessedMessage, ProcessingReport
-from ..progress_store import MessageResult, ProgressRun, SortDirection
+from ..progress_store import MessageResult, ProgressRun, SortDirection, account_identity_key
 from ..remote_images import RemoteImageLoader
 from ..routing_action_service import RoutingActionReceipt
 from ..routing_actions import RuleAction
 from ..routing_config import RULE_SCHEMA, routing_rules_path_for_config
-from ..routing_models import RoutingAction, RoutingPlan, RoutingRule
+from ..routing_models import RoutingAction, RoutingPlan, RoutingRule, RuleMatcher
 from ..routing_models import RuleSet as RoutingRuleSet
 from ..routing_rule_service import RoutingRuleService
 from ..rule_recipes import get_recipe, materialize_recipe
+from ..rules import describe_match
 from .command_center import CommandCenterScreen
 from .config_ledger_screens import (
     ConfigLedgerScreen,
@@ -82,10 +90,14 @@ from .config_ledger_screens import (
 )
 from .modal import KeyboardModalScreen
 from .rule_screens import (
+    MatcherRemovalConfirmation,
     RoutingRuleCenterScreen,
     RoutingRuleEditorScreen,
+    RuleLearningHistoryScreen,
     RuleLearnPreviewScreen,
     RuleLearnTargetScreen,
+    RuleMatcherCenterScreen,
+    RuleMatcherEditorScreen,
     RuleMigrationPreviewScreen,
     RuleRecipeCatalogScreen,
     RuleRemovalConfirmation,
@@ -1739,6 +1751,25 @@ class MailReviewApp(App[None]):
 
     def _render_analysis(self, plan: RoutingPlan, *, actionable: bool = True) -> None:
         lines = ["Rules", f"  Source: {plan.folder} UID {plan.uid}"]
+        lines.append(f"  Classification method: {plan.classification_method.value.upper()}")
+        if plan.winner_matcher_id is not None and plan.winner_rule_id is not None:
+            winner = next((rule for rule in self.routing_rules.rules if rule.id == plan.winner_rule_id), None)
+            matcher = (
+                next(
+                    (item for item in winner.matchers if item.id == plan.winner_matcher_id),
+                    None,
+                )
+                if winner is not None
+                else None
+            )
+            if matcher is not None:
+                lines.append(f"  Matcher: {matcher.id} ({matcher.origin.value})")
+                lines.append(f"  Condition: {describe_match(matcher.match)}")
+            lines.append("  JEV: skipped, deterministic Matcher resolved this message")
+        elif plan.classification_method.value == "jev":
+            lines.append("  JEV: evaluated")
+        else:
+            lines.append("  JEV: not needed")
         for result in plan.rule_results:
             confidence = f"  p={result.confidence:.2f}" if result.confidence is not None else ""
             detail = f"  ({result.detail})" if result.detail else ""
@@ -2033,6 +2064,15 @@ class MailReviewApp(App[None]):
                 f"Rule run {outcome}: {request.folders[0]}, "
                 f"{len(folder_result.report.messages) if folder_result is not None else 0} messages this command."
             )
+            if folder_result is not None:
+                report = folder_result.report
+                self._activity.append(
+                    f"Classification telemetry: Matcher hits={report.matcher_classifications}, "
+                    f"JEV classifications={report.jev_classifications}, JEV avoided={report.jev_avoided}, "
+                    f"learning calls={report.learning_calls}, new Matchers={report.new_matchers}, "
+                    f"reviews={report.review_suggestions}, rejected={report.rejected_candidates}, "
+                    f"deferred={report.deferred_learning}."
+                )
             self._render_activity()
             self._set_status(f"Rule run {outcome} for {request.folders[0]}.")
             if request.apply:
@@ -2282,6 +2322,12 @@ class MailReviewApp(App[None]):
         if action == "recipes":
             self.push_screen(RuleRecipeCatalogScreen(), self._recipe_catalog_selected)
             return
+        if action == "matchers":
+            if selected is None:
+                self._set_status("Select a rule first.")
+            else:
+                self._open_rule_matchers(selected)
+            return
         if action == "test-all":
             self.run_worker(self._test_routing_rules(), group="routing-rule-test", exclusive=True)
             return
@@ -2356,6 +2402,177 @@ class MailReviewApp(App[None]):
             ),
             lambda replacement: self._routing_rule_saved(replacement, None),
         )
+
+    def _open_learning_history(self, rule_id: str) -> None:
+        if self.settings is None:
+            self._set_status("Learning history is unavailable until configuration is loaded.")
+            return
+        try:
+            operation = LearningHistoryOperation(account_identity_key(self.settings))
+            records = operation.history(rule_id, limit=100)
+            self.push_screen(
+                RuleLearningHistoryScreen(rule_id, records),
+                lambda candidate_fingerprint: self._learning_history_selected(rule_id, candidate_fingerprint),
+            )
+        except Exception as exc:
+            self._set_status(f"Learning history unavailable: {type(exc).__name__}.")
+
+    def _learning_history_selected(self, rule_id: str, candidate_fingerprint: str | None) -> None:
+        if candidate_fingerprint is None or self.settings is None or self.routing_rule_service is None:
+            return
+        try:
+            rules = self.routing_rule_service.load()
+            rule = next(item for item in rules.rules if item.id == rule_id)
+            operation = LearningHistoryOperation(account_identity_key(self.settings))
+            cleared = operation.clear_suppression(
+                rule_id=rule_id,
+                classification_fingerprint=rule.classification_fingerprint(rules.default_match_at),
+                candidate_fingerprint=candidate_fingerprint,
+            )
+            self._set_status("Learning suppression cleared." if cleared else "Suppression no longer exists.")
+            self._open_learning_history(rule_id)
+        except Exception as exc:
+            self._set_status(f"Could not clear learning suppression: {type(exc).__name__}.")
+
+    def _open_rule_matchers(self, rule_id: str) -> None:
+        if self.routing_rule_service is None:
+            self._set_status("Rules workbench is unavailable.")
+            return
+        try:
+            rules = self.routing_rule_service.load()
+            rule = next(item for item in rules.rules if item.id == rule_id)
+        except Exception as exc:
+            self._set_status(f"Could not load Matchers: {type(exc).__name__}.")
+            self._open_routing_rules()
+            return
+        self.routing_rules = rules
+        self.push_screen(
+            RuleMatcherCenterScreen(rule, rules),
+            lambda selection: self._rule_matcher_center_selected(rule_id, selection),
+        )
+
+    def _rule_matcher_center_selected(
+        self,
+        rule_id: str,
+        selection: tuple[str, str | None] | None,
+    ) -> None:
+        if selection is None:
+            return
+        action, matcher_id = selection
+        if action == "close":
+            self._open_routing_rules()
+            return
+        if action == "history":
+            self._open_learning_history(rule_id)
+            return
+        if action == "new":
+            self.push_screen(
+                RuleMatcherEditorScreen(None),
+                lambda matcher: self._matcher_draft_selected(rule_id, None, matcher),
+            )
+            return
+        rule = next((item for item in self.routing_rules.rules if item.id == rule_id), None)
+        matcher = next((item for item in rule.matchers if item.id == matcher_id), None) if rule else None
+        if matcher is None:
+            self._set_status("Select a Matcher first.")
+            self._open_rule_matchers(rule_id)
+            return
+        if action == "edit":
+            self.push_screen(
+                RuleMatcherEditorScreen(matcher),
+                lambda draft: self._matcher_draft_selected(rule_id, matcher.id, draft),
+            )
+        elif action == "toggle":
+            self._mutate_matcher(rule_id, matcher.id, "toggle")
+        elif action == "revalidate":
+            self._mutate_matcher(rule_id, matcher.id, "revalidate")
+        elif action == "remove":
+            self.push_screen(
+                MatcherRemovalConfirmation(matcher),
+                lambda choice: self._matcher_removal_selected(rule_id, matcher.id, choice),
+            )
+
+    def _matcher_draft_selected(self, rule_id: str, existing_id: str | None, matcher: RuleMatcher | None) -> None:
+        if matcher is None:
+            return
+        self.run_worker(
+            self._save_matcher_draft(rule_id, existing_id, matcher),
+            group="matcher-mutation",
+            exclusive=True,
+            exit_on_error=False,
+        )
+
+    async def _save_matcher_draft(
+        self,
+        rule_id: str,
+        existing_id: str | None,
+        matcher: RuleMatcher,
+    ) -> None:
+        try:
+            operation = self._matcher_management_operation()
+            if existing_id is None:
+                result = await asyncio.to_thread(operation.add, rule_id, matcher.id, matcher.match)
+            else:
+                result = await asyncio.to_thread(
+                    operation.update,
+                    rule_id,
+                    existing_id,
+                    matcher.id,
+                    matcher.match,
+                    enabled=matcher.enabled,
+                )
+            await self._matcher_mutation_finished(rule_id, result.rules, result.detail)
+        except Exception as exc:
+            self._set_status(f"Matcher save failed: {type(exc).__name__}.")
+
+    def _matcher_removal_selected(self, rule_id: str, matcher_id: str, choice) -> None:
+        if not choice or not choice[0]:
+            self._open_rule_matchers(rule_id)
+            return
+        self._mutate_matcher(rule_id, matcher_id, "remove", suppress=choice[1])
+
+    def _mutate_matcher(self, rule_id: str, matcher_id: str, action: str, *, suppress: bool = False) -> None:
+        self.run_worker(
+            self._mutate_matcher_job(rule_id, matcher_id, action, suppress=suppress),
+            group="matcher-mutation",
+            exclusive=True,
+            exit_on_error=False,
+        )
+
+    async def _mutate_matcher_job(
+        self,
+        rule_id: str,
+        matcher_id: str,
+        action: str,
+        *,
+        suppress: bool = False,
+    ) -> None:
+        try:
+            operation = self._matcher_management_operation()
+            if action == "toggle":
+                matcher = next(item.matcher for item in operation.list(rule_id) if item.matcher.id == matcher_id)
+                result = await asyncio.to_thread(operation.set_enabled, rule_id, matcher_id, not matcher.enabled)
+            elif action == "revalidate":
+                result = await asyncio.to_thread(operation.revalidate, rule_id, matcher_id)
+            else:
+                result = await asyncio.to_thread(operation.remove, rule_id, matcher_id, suppress=suppress)
+            await self._matcher_mutation_finished(rule_id, result.rules, result.detail)
+        except Exception as exc:
+            self._set_status(f"Matcher update failed: {type(exc).__name__}.")
+
+    def _matcher_management_operation(self) -> MatcherManagementOperation:
+        if self.routing_rule_service is None:
+            raise RuntimeError("routing rules service is unavailable")
+        account_key = account_identity_key(self.settings) if self.settings is not None else "default"
+        return MatcherManagementOperation(self.routing_rule_service, account_key=account_key)
+
+    async def _matcher_mutation_finished(self, rule_id: str, rules: RoutingRuleSet, detail: str) -> None:
+        self._replace_routing_rules(rules)
+        await self._reanalyze_current_message()
+        self._activity.append(detail)
+        self._render_activity()
+        self._set_status(detail)
+        self._open_rule_matchers(rule_id)
 
     def _rule_removal_confirmed(self, rule_id: str, confirmed: bool) -> None:
         if not confirmed:

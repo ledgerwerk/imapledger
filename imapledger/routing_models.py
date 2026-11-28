@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import re
 from collections.abc import Mapping
@@ -23,10 +25,29 @@ class RuleType(str, Enum):
     RECIPE = "recipe"
 
 
+class MatcherOrigin(str, Enum):
+    MANUAL = "manual"
+    LEARNED = "learned"
+    MIGRATED = "migrated"
+
+
+class LearningMode(str, Enum):
+    OFF = "off"
+    REVIEW = "review"
+    AUTO = "auto"
+
+
+class ClassificationMethod(str, Enum):
+    MATCHER = "matcher"
+    JEV = "jev"
+    NONE = "none"
+
+
 class EvaluationState(str, Enum):
     MATCH = "match"
     NO_MATCH = "no_match"
     ERROR = "error"
+    SKIPPED = "skipped"
 
 
 class RoutingAction(str, Enum):
@@ -36,6 +57,76 @@ class RoutingAction(str, Enum):
     ALREADY_THERE = "already_there"
     DELETED = "deleted"
     ERROR = "error"
+
+
+@dataclass(frozen=True, slots=True)
+class RuleMatcher:
+    id: str
+    enabled: bool
+    origin: MatcherOrigin
+    match: RuleMatch
+    learned_for: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.id, str) or RULE_ID_PATTERN.fullmatch(self.id) is None:
+            raise RoutingModelError("matcher id must match [a-z0-9][a-z0-9-]{0,63}")
+        if not isinstance(self.enabled, bool):
+            raise RoutingModelError("matcher enabled must be a boolean")
+        try:
+            origin = MatcherOrigin(self.origin)
+        except (TypeError, ValueError) as exc:
+            raise RoutingModelError("matcher origin must be manual, learned, or migrated") from exc
+        object.__setattr__(self, "origin", origin)
+        if not isinstance(self.match, RuleMatch):
+            raise RoutingModelError("matcher condition must be a RuleMatch")
+        if origin is MatcherOrigin.LEARNED:
+            if not isinstance(self.learned_for, str) or re.fullmatch(r"sha256:[0-9a-f]{64}", self.learned_for) is None:
+                raise RoutingModelError("learned matcher requires a sha256 learned_for fingerprint")
+        elif self.learned_for is not None:
+            raise RoutingModelError("only learned matchers may have learned_for")
+
+    def is_stale(self, rule: RoutingRule, default_match_at: float = 0.90) -> bool:
+        return self.origin is MatcherOrigin.LEARNED and (
+            rule.action is RuleAction.DELETE or self.learned_for != rule.classification_fingerprint(default_match_at)
+        )
+
+    @property
+    def condition(self) -> RuleMatch:
+        return self.match
+
+
+@dataclass(frozen=True, slots=True)
+class LearningPolicy:
+    default_mode: LearningMode = LearningMode.REVIEW
+    min_semantic_confidence: float = 0.95
+    min_candidate_confidence: float = 0.90
+    min_safe_probability: float = 0.95
+    min_exclusive_probability: float = 0.95
+    max_learning_calls_per_run: int = 20
+
+    def __post_init__(self) -> None:
+        try:
+            object.__setattr__(self, "default_mode", LearningMode(self.default_mode))
+        except (TypeError, ValueError) as exc:
+            raise RoutingModelError("default learning mode must be off, review, or auto") from exc
+        for name in (
+            "min_semantic_confidence",
+            "min_candidate_confidence",
+            "min_safe_probability",
+            "min_exclusive_probability",
+        ):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise RoutingModelError(f"{name} must be a probability")
+            if not math.isfinite(value) or not 0 <= value <= 1:
+                raise RoutingModelError(f"{name} must be between 0 and 1")
+            object.__setattr__(self, name, float(value))
+        if (
+            isinstance(self.max_learning_calls_per_run, bool)
+            or not isinstance(self.max_learning_calls_per_run, int)
+            or self.max_learning_calls_per_run < 0
+        ):
+            raise RoutingModelError("max_learning_calls_per_run must be a non-negative integer")
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +143,9 @@ class RoutingRule:
     action: RuleAction = RuleAction.MOVE
     recipe: str | None = None
     options: Mapping[str, object] = field(default_factory=dict)
+    definition: str | None = None
+    learning: LearningMode | None = None
+    matchers: tuple[RuleMatcher, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.id, str) or RULE_ID_PATTERN.fullmatch(self.id) is None:
@@ -75,36 +169,78 @@ class RoutingRule:
                 raise RoutingModelError("rule destination must not have leading or trailing whitespace")
         elif self.destination is not None:
             raise RoutingModelError(f"{action.value} action must not have a destination")
-        if self.description is not None and (not isinstance(self.description, str) or not self.description.strip()):
-            raise RoutingModelError("rule description must be a non-empty string")
-        if rule_type is RuleType.SEMANTIC and self.description is None:
-            raise RoutingModelError("semantic rule requires a description")
+        definition = self.definition
+        if self.description is not None:
+            if definition is not None and definition != self.description:
+                raise RoutingModelError("rule definition conflicts with description")
+            definition = self.description
+        if definition is not None and (not isinstance(definition, str) or not definition.strip()):
+            raise RoutingModelError("rule definition must be a non-empty string")
+        if rule_type is RuleType.HEADER and definition is not None:
+            raise RoutingModelError("matcher-only rule must not have a definition")
+        if rule_type is RuleType.RECIPE and self.recipe is None:
+            raise RoutingModelError("recipe rule requires a valid recipe ID")
+        object.__setattr__(self, "definition", definition)
+        object.__setattr__(self, "description", definition)
         if self.match_at is not None:
             if isinstance(self.match_at, bool) or not isinstance(self.match_at, (float, int)):
                 raise RoutingModelError("rule match_at must be a probability")
             if not math.isfinite(self.match_at) or not 0 <= self.match_at <= 1:
                 raise RoutingModelError("rule match_at must be between 0 and 1")
             object.__setattr__(self, "match_at", float(self.match_at))
-        if rule_type is not RuleType.SEMANTIC and self.match_at is not None:
-            raise RoutingModelError("match_at is only valid for semantic rules")
+        if self.match_at is not None and definition is None:
+            raise RoutingModelError("match_at is only valid when a rule has a definition")
+        if not isinstance(self.matchers, (tuple, list)):
+            raise RoutingModelError("matchers must be a sequence")
+        matchers = tuple(self.matchers)
+        if any(not isinstance(matcher, RuleMatcher) for matcher in matchers):
+            raise RoutingModelError("matchers entries must be RuleMatcher values")
         if not isinstance(self.match_any, (tuple, list)):
             raise RoutingModelError("match_any must be a sequence")
-        matchers = tuple(self.match_any)
-        if any(not isinstance(matcher, RuleMatch) for matcher in matchers):
+        legacy_matches = tuple(self.match_any)
+        if any(not isinstance(matcher, RuleMatch) for matcher in legacy_matches):
             raise RoutingModelError("match_any entries must be RuleMatch values")
         if self.match is not None and not isinstance(self.match, RuleMatch):
             raise RoutingModelError("match must be a RuleMatch")
         if self.match is not None:
-            if matchers and self.match != matchers[0]:
+            if legacy_matches and self.match != legacy_matches[0]:
                 raise RoutingModelError("match conflicts with the first match_any entry")
-            if not matchers:
-                matchers = (self.match,)
-        if rule_type is RuleType.HEADER and not matchers:
-            raise RoutingModelError("header rule requires at least one matcher")
-        if len(set(matchers)) != len(matchers):
-            raise RoutingModelError("match_any must not contain duplicates")
-        object.__setattr__(self, "match_any", matchers)
-        object.__setattr__(self, "match", matchers[0] if len(matchers) == 1 else None)
+            if not legacy_matches:
+                legacy_matches = (self.match,)
+        if legacy_matches:
+            if matchers:
+                if tuple(item.match for item in matchers) != legacy_matches:
+                    raise RoutingModelError("matchers conflict with legacy match_any entries")
+            else:
+                matchers = tuple(
+                    RuleMatcher(f"migrated-{index:03d}", True, MatcherOrigin.MIGRATED, matcher)
+                    for index, matcher in enumerate(legacy_matches, start=1)
+                )
+        matcher_ids = [matcher.id for matcher in matchers]
+        if len(matcher_ids) != len(set(matcher_ids)):
+            raise RoutingModelError("matcher IDs must be unique within a rule")
+        conditions = [matcher.match for matcher in matchers]
+        if len(conditions) != len(set(conditions)):
+            raise RoutingModelError("matchers must not contain duplicate conditions")
+        if self.match is not None and matchers and self.match != matchers[0].match:
+            raise RoutingModelError("match conflicts with the first Matcher")
+        object.__setattr__(self, "matchers", matchers)
+        object.__setattr__(self, "match_any", tuple(matcher.match for matcher in matchers))
+        object.__setattr__(self, "match", matchers[0].match if len(matchers) == 1 else None)
+        if definition is None and rule_type is not RuleType.RECIPE and not matchers:
+            raise RoutingModelError("rule without a definition requires at least one Matcher")
+        learning = self.learning
+        if learning is None:
+            learning = LearningMode.OFF if definition is None else LearningMode.REVIEW
+        try:
+            learning = LearningMode(learning)
+        except (TypeError, ValueError) as exc:
+            raise RoutingModelError("rule learning must be off, review, or auto") from exc
+        if definition is None and learning is not LearningMode.OFF:
+            raise RoutingModelError("rule without a definition must have learning off")
+        if action is RuleAction.DELETE and learning is LearningMode.AUTO:
+            raise RoutingModelError("DELETE rules cannot use automatic Matcher learning")
+        object.__setattr__(self, "learning", learning)
         if rule_type is RuleType.RECIPE:
             if not isinstance(self.recipe, str) or RULE_ID_PATTERN.fullmatch(self.recipe) is None:
                 raise RoutingModelError("recipe rule requires a valid recipe ID")
@@ -126,8 +262,28 @@ class RoutingRule:
             raise RoutingModelError("source_folders must not contain duplicates")
         object.__setattr__(self, "source_folders", folders)
 
+    @property
+    def has_jev_fallback(self) -> bool:
+        return self.definition is not None or self.type is RuleType.RECIPE
+
     def applies_to_source(self, folder: str) -> bool:
         return not self.source_folders or folder in self.source_folders
+
+    def enabled_matchers(self, default_match_at: float = 0.90) -> tuple[RuleMatcher, ...]:
+        return tuple(
+            matcher for matcher in self.matchers if matcher.enabled and not matcher.is_stale(self, default_match_at)
+        )
+
+    def classification_fingerprint(self, default_match_at: float = 0.90) -> str:
+        payload = {
+            "definition": self.definition,
+            "threshold": self.match_at if self.match_at is not None else default_match_at,
+            "classifier": self.type.value,
+            "recipe": self.recipe,
+            "options": dict(self.options),
+        }
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+        return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,6 +312,7 @@ class RuleSet:
     fallback_destination: str | None = None
     default_match_at: float = 0.90
     evidence: RuleEvidenceSettings = field(default_factory=RuleEvidenceSettings)
+    learning_policy: LearningPolicy = field(default_factory=LearningPolicy)
 
     def __post_init__(self) -> None:
         if not isinstance(self.rules, (tuple, list)):
@@ -166,6 +323,12 @@ class RuleSet:
         rule_ids = [rule.id for rule in rules]
         if len(rule_ids) != len(set(rule_ids)):
             raise RoutingModelError("duplicate rule id")
+        matcher_conditions: dict[RuleMatch, str] = {}
+        for rule in rules:
+            for matcher in rule.matchers:
+                previous = matcher_conditions.setdefault(matcher.match, rule.id)
+                if previous != rule.id:
+                    raise RoutingModelError(f"duplicate matcher condition across rules {previous} and {rule.id}")
         object.__setattr__(self, "rules", rules)
         if self.fallback_destination is not None:
             if not isinstance(self.fallback_destination, str) or not self.fallback_destination.strip():
@@ -179,6 +342,9 @@ class RuleSet:
         object.__setattr__(self, "default_match_at", float(self.default_match_at))
         if not isinstance(self.evidence, RuleEvidenceSettings):
             raise RoutingModelError("evidence must be rule evidence settings")
+
+        if not isinstance(self.learning_policy, LearningPolicy):
+            raise RoutingModelError("learning_policy must be a LearningPolicy")
 
     def enabled_rules(self, folder: str | None = None) -> tuple[RoutingRule, ...]:
         return tuple(rule for rule in self.rules if rule.enabled and (folder is None or rule.applies_to_source(folder)))
@@ -203,6 +369,7 @@ class RuleEvaluation:
     state: EvaluationState
     confidence: float | None = None
     detail: str | None = None
+    matcher_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.rule_id, str) or RULE_ID_PATTERN.fullmatch(self.rule_id) is None:
@@ -210,7 +377,7 @@ class RuleEvaluation:
         try:
             state = EvaluationState(self.state)
         except (TypeError, ValueError) as exc:
-            raise RoutingModelError("evaluation state must be match, no_match, or error") from exc
+            raise RoutingModelError("evaluation state must be match, no_match, error, or skipped") from exc
         object.__setattr__(self, "state", state)
         if self.confidence is not None:
             if isinstance(self.confidence, bool) or not isinstance(self.confidence, (float, int)):
@@ -220,6 +387,12 @@ class RuleEvaluation:
             object.__setattr__(self, "confidence", float(self.confidence))
         if self.detail is not None and not isinstance(self.detail, str):
             raise RoutingModelError("evaluation detail must be a string")
+        if not isinstance(self.matcher_ids, (tuple, list)) or any(
+            not isinstance(matcher_id, str) or RULE_ID_PATTERN.fullmatch(matcher_id) is None
+            for matcher_id in self.matcher_ids
+        ):
+            raise RoutingModelError("evaluation matcher_ids must be valid Matcher IDs")
+        object.__setattr__(self, "matcher_ids", tuple(self.matcher_ids))
 
 
 @dataclass(frozen=True, slots=True)
@@ -235,6 +408,24 @@ class RoutingPlan:
     rule_scope: str | None = None
     model: str | None = None
     request_id: str | None = None
+    classification_method: ClassificationMethod = ClassificationMethod.NONE
+    winner_matcher_id: str | None = None
+
+    def __post_init__(self) -> None:
+        try:
+            method = ClassificationMethod(self.classification_method)
+        except (TypeError, ValueError) as exc:
+            raise RoutingModelError("classification_method must be matcher, jev, or none") from exc
+        object.__setattr__(self, "classification_method", method)
+        if method is ClassificationMethod.MATCHER:
+            if self.winner_rule_id is None or self.winner_matcher_id is None:
+                raise RoutingModelError("Matcher classification requires a winning Rule and Matcher")
+            if self.model is not None or self.request_id is not None:
+                raise RoutingModelError("Matcher classification must not have JEV metadata")
+        elif self.winner_matcher_id is not None:
+            raise RoutingModelError("winner_matcher_id is only valid for Matcher classification")
+        if method is ClassificationMethod.NONE and self.winner_rule_id is not None:
+            raise RoutingModelError("unclassified plan must not have a winning Rule")
 
     @property
     def action(self) -> RoutingAction:

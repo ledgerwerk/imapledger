@@ -5,16 +5,22 @@ from pathlib import Path
 
 from textual.app import App, ComposeResult
 from textual.containers import Vertical
-from textual.widgets import Button, Input, Select, Static, TextArea
+from textual.widgets import Button, Checkbox, Input, Select, Static, TextArea
 
 from imapledger.config import ImapSettings, Settings
+from imapledger.learning_store import LearningRecord
 from imapledger.routing_actions import RuleAction
 from imapledger.routing_config import render_routing_rules
-from imapledger.routing_models import RoutingRule, RuleSet, RuleType
+from imapledger.routing_models import MatcherOrigin, RoutingRule, RuleMatcher, RuleSet, RuleType
 from imapledger.rule_recipes import materialize_recipe
+from imapledger.rules import RuleMatch
 from imapledger.tui.rule_screens import (
+    MatcherRemovalConfirmation,
     RoutingRuleCenterScreen,
     RoutingRuleEditorScreen,
+    RuleLearningHistoryScreen,
+    RuleMatcherCenterScreen,
+    RuleMatcherEditorScreen,
     RuleRecipeCatalogScreen,
     RuleRemovalConfirmation,
     RuleTomlPreviewScreen,
@@ -297,5 +303,98 @@ def test_rules_workbench_and_removal_are_keyboard_operable() -> None:
             await pilot.press("enter")
             await pilot.pause()
             assert removed == [True]
+
+    asyncio.run(scenario())
+
+
+def test_matcher_screen_and_editor_expose_lifecycle_controls() -> None:
+    async def scenario() -> None:
+        matcher = RuleMatcher(
+            "learned-sender",
+            True,
+            MatcherOrigin.LEARNED,
+            RuleMatch(from_address="old@example.org"),
+            learned_for="sha256:" + "0" * 64,
+        )
+        rule = RoutingRule(
+            id="news",
+            enabled=True,
+            type=RuleType.SEMANTIC,
+            action=RuleAction.KEEP,
+            description="News mail",
+            matchers=(matcher,),
+        )
+        rules = RuleSet((rule,))
+        app = _ScreenHost()
+        center = RuleMatcherCenterScreen(rule, rules)
+        selected: list[object] = []
+        async with app.run_test(size=(120, 40)) as pilot:
+            app.push_screen(center, selected.append)
+            await pilot.pause()
+            assert "stale" in center._label(matcher)
+            await pilot.click("#toggle")
+            await pilot.pause()
+        assert selected == [("toggle", matcher.id)]
+
+        app = _ScreenHost()
+        editor = RuleMatcherEditorScreen(None)
+        saved: list[RuleMatcher | None] = []
+        async with app.run_test(size=(100, 36)) as pilot:
+            app.push_screen(editor, saved.append)
+            await pilot.pause()
+            editor.query_one("#matcher-id", Input).value = "exact-sender"
+            editor.query_one("#matcher-from_address", Input).value = "new@example.org"
+            await pilot.click("#save")
+            await pilot.pause()
+        assert saved == [
+            RuleMatcher(
+                "exact-sender",
+                True,
+                MatcherOrigin.MANUAL,
+                RuleMatch(from_address="new@example.org"),
+            )
+        ]
+
+        app = _ScreenHost()
+        removal = MatcherRemovalConfirmation(matcher)
+        result: list[object] = []
+        async with app.run_test(size=(90, 20)) as pilot:
+            app.push_screen(removal, result.append)
+            await pilot.pause()
+            assert removal.query_one("#suppress", Checkbox).value is True
+            await pilot.click("#remove")
+            await pilot.pause()
+        assert result == [(True, True)]
+
+    asyncio.run(scenario())
+
+
+def test_learning_history_screen_can_clear_selected_suppression() -> None:
+    async def scenario() -> None:
+        record = LearningRecord(
+            account_key="acct",
+            rule_id="news",
+            classification_fingerprint="sha256:" + "1" * 64,
+            candidate_fingerprint="sha256:" + "2" * 64,
+            decision="suppressed",
+            candidate={"from_address": "news@example.org"},
+            semantic_confidence=None,
+            candidate_confidence=None,
+            safe_probability=None,
+            exclusive_probability=None,
+            model=None,
+            request_id=None,
+            created_at="2026-01-01T00:00:00+00:00",
+            last_seen_at="2026-01-01T00:00:00+00:00",
+        )
+        app = _ScreenHost()
+        screen = RuleLearningHistoryScreen("news", (record,))
+        results: list[str | None] = []
+        async with app.run_test(size=(110, 24)) as pilot:
+            app.push_screen(screen, results.append)
+            await pilot.pause()
+            await pilot.click("#clear-suppression")
+            await pilot.pause()
+        assert results == [record.candidate_fingerprint]
 
     asyncio.run(scenario())

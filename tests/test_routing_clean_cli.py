@@ -99,7 +99,7 @@ def test_rule_migrate_cli_previews_then_applies_explicitly(tmp_path) -> None:
     )
     assert preview.exit_code == 0, preview.output
     assert "Preview only" in preview.output
-    assert "schema: 1 -> 4" in preview.output
+    assert "schema: 1 -> 5" in preview.output
     assert path.read_text(encoding="utf-8") == original
 
     applied = CliRunner().invoke(
@@ -108,7 +108,7 @@ def test_rule_migrate_cli_previews_then_applies_explicitly(tmp_path) -> None:
     )
     assert applied.exit_code == 0, applied.output
     assert "Migration applied" in applied.output
-    assert "schema = 4" in path.read_text(encoding="utf-8")
+    assert "schema = 5" in path.read_text(encoding="utf-8")
 
 
 def test_rule_preview_and_apply_dispatch_shared_run_options(monkeypatch, tmp_path) -> None:

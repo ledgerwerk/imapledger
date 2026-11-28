@@ -9,7 +9,15 @@ from imapledger.mailbox import DeleteResult, MailboxSnapshot, MoveResult
 from imapledger.routing_action_service import RoutingActionService
 from imapledger.routing_actions import RuleAction
 from imapledger.routing_config import rules_fingerprint
-from imapledger.routing_models import EvaluationState, RoutingPlan, RoutingRule, RuleEvaluation, RuleSet, RuleType
+from imapledger.routing_models import (
+    ClassificationMethod,
+    EvaluationState,
+    RoutingPlan,
+    RoutingRule,
+    RuleEvaluation,
+    RuleSet,
+    RuleType,
+)
 from imapledger.rules import RuleMatch
 
 
@@ -36,12 +44,20 @@ def _plan(rules: RuleSet, action: RuleAction, destination: str | None = None) ->
     return RoutingPlan(
         folder="INBOX",
         uid=9,
-        rule_results=(RuleEvaluation("header-match", EvaluationState.MATCH),),
+        rule_results=(
+            RuleEvaluation(
+                "header-match",
+                EvaluationState.MATCH,
+                matcher_ids=(rules.rules[0].matchers[0].id,),
+            ),
+        ),
         winner_rule_id="header-match",
         destination=destination,
         mode="full",
         rules_fingerprint=rules_fingerprint(rules),
         configured_action=action,
+        classification_method=ClassificationMethod.MATCHER,
+        winner_matcher_id=rules.rules[0].matchers[0].id,
     )
 
 

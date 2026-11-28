@@ -50,13 +50,13 @@ Batch work uses the same rule-run operation as the CLI. Apply rechecks source an
 
 ## Evaluate and explain one message
 
-Press `c` with a message selected to evaluate the ordered rules. The analysis panel shows rule results, semantic confidence where available, the first matching rule, action, destination when applicable, and whether the result is MOVE, KEEP IN PLACE, DELETE, or ALREADY THERE. Evaluation is read-only.
+Press `c` with a message selected to evaluate the ordered rules. The analysis panel shows Rule results, semantic confidence where available, whether classification came from a deterministic Matcher or JEV, Matcher provenance, skipped semantic evaluations, the first matching Rule, action, and destination when applicable, plus whether outcome is MOVE, KEEP IN PLACE, DELETE, or ALREADY THERE. Evaluation is read-only.
 
 Press `e` to explain the existing evaluation. It does not send a second model request or reevaluate. If no evaluation exists yet, the screen tells you to press `c`. Press `a` to confirm the current MOVE or authorized Delete plan. The confirmation names the source folder, exact UID, winning rule, and action, and is bound to the plan shown when it opened. Stale rules, UIDVALIDITY, or message identity fail closed.
 
 ## Rules workbench and learning
 
-Press `R` to open the schema-4 Rules workbench. Rules are global by default, and an empty workbench clearly states that no automatic actions are configured. Browse the shared recipe catalog with search and category filters, then edit the rule ID, type, scope, action, destination, and advanced recipe options. Preview the resulting TOML before saving. The workbench also supports priority changes, enable/disable, read-only tests, full-pipeline evaluation, explicit migration of older rule files, and confirmed rule removal. The first matching rule wins; otherwise mail stays in place. Spam is an ordinary recipe, never an automatic or reserved rule.
+Press `R` to open the schema-5 Rules workbench. Rules are global by default, and an empty workbench clearly states that no automatic actions are configured. Browse the shared recipe catalog with search and category filters, then edit the Rule ID, scope, action, destination, definition, learning mode, and advanced recipe options. Open a Rule's Matcher center to browse provenance and stale status, add or edit manual Matchers, enable/disable, remove, and revalidate learned Matchers. Preview the resulting TOML before saving. The workbench also supports priority changes, read-only tests, full-pipeline evaluation, explicit migration of older rule files, learning history/suppression controls, and confirmed Rule removal. The global Matcher tier runs before JEV fallback; otherwise mail stays in place. Spam is an ordinary recipe, never an automatic or reserved Rule.
 
 Press `l` with a message selected to choose an existing semantic rule and preview a deterministic matcher proposal. Saving changes only the rules file, after fit, safety, duplicate, conflict, and stale-fingerprint checks. The example message is not moved. Config Ledger cannot be a learning source.
 

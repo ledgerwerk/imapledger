@@ -1,6 +1,6 @@
 # Rule preview, apply, and progress
 
-The schema-4 rule runner previews or applies ordered rules to selected mail folders. Preview is read-only. Apply is explicit, confirmation-gated by default, and uses exact UIDs after preflight. No-match and `keep` leave mail in place; a destination equal to the source is reported as already there without MOVE.
+The schema-5 rule runner checks all enabled applicable Matchers before JEV fallback, then previews or applies ordered Rules to selected mail folders. Preview is read-only. Apply is explicit, confirmation-gated by default, and uses exact UIDs after preflight. No-match and `keep` leave mail in place; a destination equal to the source is reported as already there without MOVE. Run telemetry reports Matcher and JEV classifications and avoided JEV calls.
 
 ## Select a folder scope
 

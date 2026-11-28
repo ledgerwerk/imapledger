@@ -8,13 +8,15 @@ from pyjev.results import BundleResult, ChoiceResult, NoulResult
 
 from imapledger.config import ActionKind, MessageAction
 from imapledger.message import MailMessage
-from imapledger.routing_models import RoutingRule, RuleType
+from imapledger.routing_actions import RuleAction
+from imapledger.routing_models import LearningMode, LearningPolicy, MatcherOrigin, RoutingRule, RuleType
 from imapledger.rule_candidates import RuleCandidate, build_rule_candidates
 from imapledger.rule_learning import (
     MIN_CANDIDATE_CONFIDENCE,
     MIN_GENERALIZATION_PROBABILITY,
     NONE_CANDIDATE_ID,
     learn_existing_rule_proposal,
+    learn_matcher_proposal,
     learn_rule_proposal,
 )
 from imapledger.rules import RuleError, RuleMatch
@@ -77,6 +79,57 @@ class FakeJev:
         return BundleResult(answers, model="bundle-model", usage={}, raw={}, request_id="request-test")
 
 
+class FakeMatcherJev:
+    def __init__(
+        self,
+        selected: str,
+        *,
+        confidence: float = 0.98,
+        safe: float = 0.99,
+        exclusive: float = 0.99,
+    ) -> None:
+        self.selected = selected
+        self.confidence = confidence
+        self.safe = safe
+        self.exclusive = exclusive
+        self.calls: list[tuple[object, dict[str, object]]] = []
+
+    def evaluate(self, decision: object, *, state: dict[str, object]) -> BundleResult:
+        self.calls.append((decision, state))
+        assert isinstance(decision, BundleDecision)
+        choice = decision.questions["candidate"]
+        assert isinstance(choice, ChoiceDecision)
+        probabilities = {option: 0.0 for option in choice.options}
+        if self.selected in probabilities:
+            probabilities[self.selected] = self.confidence
+        answers = {
+            "candidate": ChoiceResult(
+                value=self.selected,
+                confidence=self.confidence,
+                probabilities=probabilities,
+                model="choice-model",
+                usage={},
+                raw={},
+                request_id="choice-request",
+            ),
+            "safe_to_generalize": NoulResult(
+                value=self.safe,
+                model="safety-model",
+                usage={},
+                raw={},
+                request_id="safety-request",
+            ),
+            "exclusive_to_target": NoulResult(
+                value=self.exclusive,
+                model="exclusive-model",
+                usage={},
+                raw={},
+                request_id="exclusive-request",
+            ),
+        }
+        return BundleResult(answers, model="matcher-model", usage={}, raw={}, request_id="matcher-request")
+
+
 def _message(**values: Any) -> MailMessage:
     defaults: dict[str, Any] = {
         "uid": 43627,
@@ -135,6 +188,22 @@ def test_exact_sender_candidate_is_auto_safe_and_domain_candidate_is_not() -> No
 
     assert _candidate(candidates, "from_address_exact").auto_safe
     assert not _candidate(candidates, "from_domain_exact").auto_safe
+
+
+def test_composite_candidate_safety_and_fingerprints_are_deterministic() -> None:
+    message = _message(list_id="alerts.example.org")
+    candidates = build_rule_candidates(message)
+    by_id = {candidate.id: candidate for candidate in candidates}
+
+    assert by_id["from_address_and_list_id"].auto_safe
+    assert not by_id["from_address_and_subject_prefix"].auto_safe
+    assert by_id["from_address_and_list_id"].fingerprint.startswith("sha256:")
+    assert by_id["from_address_and_list_id"].fingerprint == next(
+        candidate.fingerprint
+        for candidate in build_rule_candidates(message)
+        if candidate.id == "from_address_and_list_id"
+    )
+    assert by_id["from_address_and_list_id"].fingerprint != by_id["from_address_exact"].fingerprint
 
 
 def test_jev_selects_only_supplied_candidate_ids_and_auto_proposal_is_typed() -> None:
@@ -345,3 +414,162 @@ def test_existing_rule_learning_rejects_an_example_below_semantic_threshold() ->
 
     assert proposal.status == "message-does-not-fit-rule"
     assert proposal.candidate is not None
+
+
+def test_matcher_learning_is_typed_exclusive_and_fingerprinted() -> None:
+    message = _message(body="PRIVATE BODY MUST NOT BE SHARED")
+    candidates = build_rule_candidates(message)
+    target = RoutingRule(
+        "delivery-failure",
+        True,
+        RuleType.SEMANTIC,
+        destination="INBOX.Trash",
+        definition="Delivery failure notices",
+        learning=LearningMode.AUTO,
+    )
+    competitor = RoutingRule(
+        "invoice",
+        True,
+        RuleType.SEMANTIC,
+        destination="INBOX.Invoices",
+        definition="Supplier invoices",
+    )
+    jev = FakeMatcherJev("from_address_exact")
+
+    proposal = learn_matcher_proposal(
+        jev,
+        message=message,
+        target_rule=target,
+        competing_rules=(target, competitor),
+        candidates=candidates,
+        semantic_confidence=0.99,
+        policy=LearningPolicy(),
+    )
+
+    decision, state = jev.calls[0]
+    assert isinstance(decision, BundleDecision)
+    assert set(decision.questions) == {"candidate", "safe_to_generalize", "exclusive_to_target"}
+    assert "semantic_fit" not in decision.questions
+    assert proposal.status == "auto"
+    assert proposal.candidate == _candidate(candidates, "from_address_exact")
+    assert proposal.exclusive_probability == 0.99
+    assert "PRIVATE BODY MUST NOT BE SHARED" not in str(state)
+    assert state["semantic_confidence"] == 0.99
+    assert state["competing_rules"] == [{"id": "invoice", "definition": "Supplier invoices"}]
+
+    learned = proposal.to_matcher(id="learned-sender", rule=target, default_match_at=0.90)
+    assert learned.origin is MatcherOrigin.LEARNED
+    assert learned.learned_for == target.classification_fingerprint(0.90)
+    changed = RoutingRule(
+        target.id,
+        target.enabled,
+        target.type,
+        destination=target.destination,
+        definition="Changed rule meaning",
+        learning=target.learning,
+    )
+    assert learned.is_stale(changed)
+
+
+@pytest.mark.parametrize(
+    ("semantic_confidence", "candidate_confidence", "safe", "exclusive", "candidate_id"),
+    [
+        (0.94, 0.99, 0.99, 0.99, "from_address_exact"),
+        (0.99, 0.89, 0.99, 0.99, "from_address_exact"),
+        (0.99, 0.99, 0.94, 0.99, "from_address_exact"),
+        (0.99, 0.99, 0.99, 0.94, "from_address_exact"),
+        (0.99, 0.99, 0.99, 0.99, "from_domain_exact"),
+    ],
+)
+def test_matcher_learning_thresholds_and_broad_candidates_require_review(
+    semantic_confidence: float,
+    candidate_confidence: float,
+    safe: float,
+    exclusive: float,
+    candidate_id: str,
+) -> None:
+    target = RoutingRule(
+        "delivery-failure",
+        True,
+        RuleType.SEMANTIC,
+        destination="INBOX.Trash",
+        definition="Delivery failure notices",
+        learning=LearningMode.AUTO,
+    )
+    candidates = build_rule_candidates(_message())
+    jev = FakeMatcherJev(candidate_id, confidence=candidate_confidence, safe=safe, exclusive=exclusive)
+
+    proposal = learn_matcher_proposal(
+        jev,
+        message=_message(),
+        target_rule=target,
+        competing_rules=(),
+        candidates=candidates,
+        semantic_confidence=semantic_confidence,
+        policy=LearningPolicy(),
+    )
+
+    assert proposal.status == "review"
+
+
+@pytest.mark.parametrize(
+    ("action", "learning"),
+    [(RuleAction.MOVE, LearningMode.REVIEW), (RuleAction.DELETE, LearningMode.REVIEW)],
+)
+def test_review_and_delete_rules_never_auto_learn(action: RuleAction, learning: LearningMode) -> None:
+    target = RoutingRule(
+        "delivery-failure",
+        True,
+        RuleType.SEMANTIC,
+        action=action,
+        destination="INBOX.Trash" if action is RuleAction.MOVE else None,
+        definition="Delivery failure notices",
+        learning=learning,
+    )
+    candidates = build_rule_candidates(_message())
+    proposal = learn_matcher_proposal(
+        FakeMatcherJev("from_address_exact"),
+        message=_message(),
+        target_rule=target,
+        competing_rules=(),
+        candidates=candidates,
+        semantic_confidence=0.99,
+        policy=LearningPolicy(),
+    )
+    assert proposal.status == "review"
+
+
+def test_matcher_learning_none_candidate_and_empty_candidates_do_not_mutate() -> None:
+    target = RoutingRule(
+        "delivery-failure",
+        True,
+        RuleType.SEMANTIC,
+        destination="INBOX.Trash",
+        definition="Delivery failure notices",
+        learning=LearningMode.AUTO,
+    )
+    jev = FakeMatcherJev(NONE_CANDIDATE_ID)
+    proposal = learn_matcher_proposal(
+        jev,
+        message=_message(),
+        target_rule=target,
+        competing_rules=(),
+        candidates=build_rule_candidates(_message()),
+        semantic_confidence=0.99,
+        policy=LearningPolicy(),
+    )
+    assert proposal.status == "none"
+    assert proposal.candidate is None
+
+    no_candidates_jev = FakeMatcherJev(NONE_CANDIDATE_ID)
+    empty = learn_matcher_proposal(
+        no_candidates_jev,
+        message=_message(),
+        target_rule=target,
+        competing_rules=(),
+        candidates=(),
+        semantic_confidence=0.99,
+        policy=LearningPolicy(),
+    )
+    assert empty.status == "none"
+    assert no_candidates_jev.calls == []

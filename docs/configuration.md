@@ -1,6 +1,6 @@
 # Configuration
 
-The default configuration path is `$XDG_CONFIG_HOME/imapledger/config.toml`, or `~/.config/imapledger/config.toml` when `XDG_CONFIG_HOME` is unset. The unified schema-4 rules file is named `rules.toml` beside the selected config file. The IMAP password is never written to configuration. If `[imap.auth]` is omitted, credential resolution uses hidden prompt authentication. Rule preview, apply, and exact-message operations resolve credentials once per invocation; rule management and migration previews are local operations.
+The default configuration path is `$XDG_CONFIG_HOME/imapledger/config.toml`, or `~/.config/imapledger/config.toml` when `XDG_CONFIG_HOME` is unset. The unified schema-5 rules file is named `rules.toml` beside the selected config file. The IMAP password is never written to configuration. If `[imap.auth]` is omitted, credential resolution uses hidden prompt authentication. Rule preview, apply, and exact-message operations resolve credentials once per invocation; rule management and migration previews are local operations.
 
 ## IMAP credential sources
 
@@ -145,12 +145,16 @@ Both settings must be positive integers. The table can be omitted when the defau
 
 ## Rules configuration
 
-All automated mail behavior belongs in the sibling `rules.toml`, which uses schema 4. A minimal rule file can be created from a recipe or edited directly:
+All automated mail behavior belongs in the sibling `rules.toml`, which uses schema 5. A minimal rule file can be created from a recipe or edited directly:
 
 ```toml
 [rules]
-schema = 4
+schema = 5
 default_match_at = 0.90
+
+
+[rules.learning]
+default_mode = "review"
 
 [[rules.rule]]
 id = "spam"
@@ -163,6 +167,8 @@ source_folders = ["INBOX"]
 ```
 
 Rules are ordered, global by default, and do nothing when no rule matches. No rule is created automatically. Actions are `move`, `keep`, or `delete`; `move` requires an existing destination, and `keep` or `delete` must not specify one. Delete requires explicit authorization when applying. See [Unified routing rules](rules.md) for matching, recipes, trusted evidence, action safety, and examples.
+
+Schema 5 stores identified Matchers under each Rule and a local learning policy. Existing schema-4 `match_any` conditions are preserved as `migrated` Matchers by explicit `imapledger rule migrate --preview` and `--apply`; normal loading does not silently rewrite the file. See [Unified routing rules](rules.md) for Matcher lifecycle commands, learning modes, history, and thresholds.
 
 Connection setup is independent of rule setup:
 
@@ -192,4 +198,4 @@ If the preview includes a Delete rule, apply migration with `--allow-delete` as 
 imapledger rule migrate --apply --allow-delete
 ```
 
-This migration authorization does not delete messages. A future mailbox run that applies a Delete action separately requires `imapledger rule apply ... --allow-delete`. Existing IMAP keywords and messages are not changed by configuration migration. Rules schemas 1, 2, and 3 also require explicit conversion; see [rule migration](rules.md#explicit-migration).
+This migration authorization does not delete messages. A future mailbox run that applies a Delete action separately requires `imapledger rule apply ... --allow-delete`. Existing IMAP keywords and messages are not changed by configuration migration. Rules schemas 1 through 4 also require explicit conversion; see [rule migration](rules.md#explicit-migration).

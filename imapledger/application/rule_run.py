@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..config import Settings
+from ..learning_store import default_learning_path
 from ..mailbox import FolderInfo, ProcessingMailbox
 from ..message import MailMessage
 from ..processing_engine import ProcessedMessage
@@ -26,6 +27,7 @@ class RuleRunRequest:
     retry_errors: bool = False
     allow_delete: bool = False
     progress_db: Path = field(default_factory=default_progress_path)
+    learning_db: Path = field(default_factory=default_learning_path)
 
     def __post_init__(self) -> None:
         if not isinstance(self.folders, (tuple, list)) or not self.folders:
@@ -54,6 +56,8 @@ class RuleRunRequest:
             raise ValueError("--retry-errors requires --apply")
         if not isinstance(self.progress_db, Path):
             object.__setattr__(self, "progress_db", Path(self.progress_db))
+        if not isinstance(self.learning_db, Path):
+            object.__setattr__(self, "learning_db", Path(self.learning_db))
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +96,7 @@ class RuleRunOperation:
         *,
         mailbox_factory: Callable[..., ProcessingMailbox] = ProcessingMailbox,
         progress_store_factory: Callable[[Path], ProgressStore] = ProgressStore,
+        rules_path: Path | None = None,
     ) -> None:
         self._settings = settings
         self._rules = rules
@@ -100,6 +105,7 @@ class RuleRunOperation:
             rules,
             mailbox_factory=mailbox_factory,
             progress_store_factory=progress_store_factory,
+            rules_path=rules_path,
         )
 
     def selectable_folders(self, folders: tuple[FolderInfo, ...]) -> tuple[str, ...]:
@@ -159,6 +165,7 @@ class RuleRunOperation:
                     retry_errors=request.retry_errors,
                     allow_delete=request.allow_delete,
                     progress_db=request.progress_db,
+                    learning_db=request.learning_db,
                 ),
                 password=password,
                 event_callback=event_callback,

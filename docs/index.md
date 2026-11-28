@@ -16,7 +16,7 @@ imapledger ui  # press R for the Rules workbench
 imapledger progress list
 ```
 
-`init` writes connection and authentication settings only. It creates no folders and adds no rules. Rules use schema 4 and are stored in `rules.toml` beside `config.toml`. No rules means no automatic mail actions. See the [configuration guide](configuration.md) and [rules guide](rules.md).
+`init` writes connection and authentication settings only. It creates no folders and adds no rules. Rules use schema 5 and are stored in `rules.toml` beside `config.toml`. No rules means no automatic mail actions. See the [configuration guide](configuration.md) and [rules guide](rules.md).
 
 Credential resolution defaults to hidden prompt authentication, and no password is stored in configuration. Use `imapledger auth set` to opt into OS keyring or encrypted-vault storage; see the [configuration guide](configuration.md) for setup and credential handling.
 

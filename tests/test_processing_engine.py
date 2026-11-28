@@ -1,16 +1,33 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
+from pyjev.decisions import BundleDecision, ChoiceDecision
+from pyjev.results import BundleResult, ChoiceResult, NoulResult
 
 from imapledger.config import ImapSettings, Settings
+from imapledger.learning_store import LearningStore
 from imapledger.mailbox import MailboxItem, MailboxRunMetadata
 from imapledger.message import MailMessage
 from imapledger.processing_engine import ProcessingEngine
 from imapledger.progress_store import ProgressStore, account_identity_key
 from imapledger.routing_actions import RuleAction
-from imapledger.routing_models import EvaluationState, RoutingPlan, RoutingRule, RuleEvaluation, RuleSet, RuleType
+from imapledger.routing_config import load_routing_rules, write_routing_rules
+from imapledger.routing_evaluator import SemanticRoutingEvaluator
+from imapledger.routing_models import (
+    ClassificationMethod,
+    EvaluationState,
+    LearningMode,
+    LearningPolicy,
+    MatcherOrigin,
+    RoutingPlan,
+    RoutingRule,
+    RuleEvaluation,
+    RuleSet,
+    RuleType,
+)
 from imapledger.rules import RuleMatch
 
 
@@ -65,7 +82,69 @@ class _FakeEvaluator:
             rules_fingerprint=self.fingerprint(rules),
             model="fake-model",
             request_id="fake-request",
+            classification_method=ClassificationMethod.JEV if winner is not None else ClassificationMethod.NONE,
         )
+
+
+class _LearningEvaluator(_FakeEvaluator):
+    def plan(self, folder: str, message: MailMessage, rules: RuleSet, *, rule_scope: str | None = None) -> RoutingPlan:
+        plan = super().plan(folder, message, rules, rule_scope=rule_scope)
+        if plan.winner_rule_id is None:
+            return plan
+        return replace(
+            plan,
+            rule_results=tuple(
+                replace(result, confidence=0.99) if result.rule_id == plan.winner_rule_id else result
+                for result in plan.rule_results
+            ),
+            classification_method=ClassificationMethod.JEV,
+        )
+
+
+class _FakeLearningJev:
+    def __init__(self, selected: str = "from_address_exact") -> None:
+        self.selected = selected
+        self.calls = 0
+
+    def __enter__(self) -> _FakeLearningJev:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        return None
+
+    def evaluate(self, decision: object, *, state: dict[str, object]) -> BundleResult:
+        self.calls += 1
+        assert isinstance(decision, BundleDecision)
+        choice = decision.questions["candidate"]
+        assert isinstance(choice, ChoiceDecision)
+        probabilities = {option: 0.0 for option in choice.options}
+        probabilities[self.selected] = 0.99
+        answers = {
+            "candidate": ChoiceResult(
+                value=self.selected,
+                confidence=0.99,
+                probabilities=probabilities,
+                model="matcher-model",
+                usage={},
+                raw={},
+                request_id="matcher-request",
+            ),
+            "safe_to_generalize": NoulResult(
+                value=0.99,
+                model="safety-model",
+                usage={},
+                raw={},
+                request_id="safety-request",
+            ),
+            "exclusive_to_target": NoulResult(
+                value=0.99,
+                model="exclusive-model",
+                usage={},
+                raw={},
+                request_id="exclusive-request",
+            ),
+        }
+        return BundleResult(answers, model="matcher-model", usage={}, raw={}, request_id="bundle-request")
 
 
 class _FakeMailbox:
@@ -106,7 +185,18 @@ class _FakeMailbox:
 
     def fetch_items(self, uids: tuple[int, ...], *, high_watermark_uid: int) -> tuple[MailboxItem, ...]:
         return tuple(
-            MailboxItem(uid, MailMessage(uid, "subject", "sender@example.org", (), "", "body"))
+            MailboxItem(
+                uid,
+                MailMessage(
+                    uid,
+                    "subject",
+                    "sender@example.org",
+                    (),
+                    "",
+                    "body",
+                    from_address="sender@example.org",
+                ),
+            )
             for uid in uids
             if uid in self.uids
         )
@@ -345,6 +435,194 @@ def test_keep_action_is_counted_as_acted_without_mailbox_mutation(tmp_path, monk
     assert (report.run.acted_count, report.run.kept_count, report.run.moved_count) == (1, 1, 0)
 
 
+def _learning_rules(*, max_calls: int = 20, definition: str = "Invoice notices") -> RuleSet:
+    return RuleSet(
+        (
+            RoutingRule(
+                "invoice",
+                True,
+                RuleType.SEMANTIC,
+                destination="Invoices",
+                definition=definition,
+                learning=LearningMode.AUTO,
+            ),
+        ),
+        learning_policy=LearningPolicy(max_learning_calls_per_run=max_calls),
+    )
+
+
+def _learning_engine(monkeypatch, tmp_path, rules: RuleSet, jev: _FakeLearningJev, rules_path=None):
+    monkeypatch.setattr("imapledger.processing_engine.SemanticRoutingEvaluator", _LearningEvaluator)
+    monkeypatch.setattr(_LearningEvaluator, "matching_uids", {1, 2})
+    store = ProgressStore(tmp_path / "progress.sqlite3")
+    engine = ProcessingEngine(
+        settings=_settings(),
+        rules=rules,
+        progress_store=store,
+        learning_store=LearningStore(tmp_path / "learning.sqlite3"),
+        rules_path=rules_path,
+        learning_jev_factory=lambda: jev,
+    )
+    return engine, store
+
+
+def test_processing_defers_auto_matcher_merge_until_batch_completion(tmp_path, monkeypatch) -> None:
+    rules = _learning_rules()
+    rules_path = tmp_path / "rules.toml"
+    write_routing_rules(rules, rules_path)
+    jev = _FakeLearningJev()
+    engine, _ = _learning_engine(monkeypatch, tmp_path, rules, jev, rules_path)
+    mailbox = _FakeMailbox((1,), writable=True, destinations=("Invoices",))
+    callback_matcher_counts: list[int] = []
+
+    report = engine.run(
+        mailbox,
+        apply=True,
+        sort_direction="oldest",
+        on_result=lambda _message, _run: callback_matcher_counts.append(
+            len(load_routing_rules(rules_path).rules[0].matchers)
+        ),
+    )
+
+    saved = load_routing_rules(rules_path)
+    assert callback_matcher_counts == [0]
+    assert len(saved.rules[0].matchers) == 1
+    assert saved.rules[0].matchers[0].origin is MatcherOrigin.LEARNED
+    assert jev.calls == 1
+    assert report.learning_calls == 1
+    assert report.new_matchers == 1
+    assert report.jev_classifications == 1
+    assert report.learning_events[-1].status == "merged"
+
+
+def test_learned_matcher_resolves_later_message_without_jev(tmp_path, monkeypatch) -> None:
+    class HybridJev(_FakeLearningJev):
+        def evaluate(self, decision, *, state):
+            if decision.name == "learn-rule-matcher":
+                return super().evaluate(decision, state=state)
+            self.calls += 1
+            answers = {
+                key: NoulResult(
+                    value=0.99 if key == "semantic__invoice" else 0.0,
+                    model="semantic-model",
+                    usage={},
+                    raw={},
+                    request_id="semantic-request",
+                )
+                for key in decision.questions
+            }
+            return BundleResult(
+                answers,
+                model="semantic-model",
+                usage={},
+                raw={},
+                request_id="semantic-bundle",
+            )
+
+    jev = HybridJev()
+    rules = _learning_rules()
+    rules_path = tmp_path / "rules.toml"
+    write_routing_rules(rules, rules_path)
+    progress_path = tmp_path / "progress.sqlite3"
+    learning_path = tmp_path / "learning.sqlite3"
+    monkeypatch.setattr("imapledger.processing_engine.SemanticRoutingEvaluator", SemanticRoutingEvaluator)
+    monkeypatch.setattr("imapledger.routing_evaluator.Jev", lambda: jev)
+    first_engine = ProcessingEngine(
+        settings=_settings(),
+        rules=rules,
+        progress_store=ProgressStore(progress_path),
+        learning_store=LearningStore(learning_path),
+        rules_path=rules_path,
+        learning_jev_factory=lambda: jev,
+    )
+    first_report = first_engine.run(
+        _FakeMailbox((1,), writable=True, destinations=("Invoices",)),
+        apply=True,
+        sort_direction="oldest",
+    )
+
+    assert first_report.jev_classifications == 1
+    assert first_report.new_matchers == 1
+    assert jev.calls == 2
+    learned_rules = load_routing_rules(rules_path)
+    assert learned_rules.rules[0].matchers[0].origin is MatcherOrigin.LEARNED
+
+    def unexpected_jev():
+        raise AssertionError("JEV must not be constructed after the learned Matcher hits")
+
+    monkeypatch.setattr("imapledger.routing_evaluator.Jev", unexpected_jev)
+    second_engine = ProcessingEngine(
+        settings=_settings(),
+        rules=learned_rules,
+        progress_store=ProgressStore(progress_path),
+        learning_store=LearningStore(learning_path),
+        rules_path=rules_path,
+        learning_jev_factory=unexpected_jev,
+    )
+    second_report = second_engine.run(
+        _FakeMailbox((1,), writable=False, destinations=("Invoices",)),
+        apply=False,
+        sort_direction="oldest",
+        new_run=True,
+    )
+
+    assert second_report.matcher_classifications == 1
+    assert second_report.jev_avoided == 1
+    assert second_report.learning_calls == 0
+
+
+def test_rejected_candidate_cache_skips_repeat_learning_but_not_classification(tmp_path, monkeypatch) -> None:
+    rules = _learning_rules()
+    jev = _FakeLearningJev("__none__")
+    engine, _ = _learning_engine(monkeypatch, tmp_path, rules, jev)
+    mailbox = _FakeMailbox((1, 2), writable=True, destinations=("Invoices",))
+
+    report = engine.run(mailbox, apply=False, sort_direction="oldest")
+
+    assert jev.calls == 1
+    assert report.jev_classifications == 2
+    assert report.learning_calls == 1
+    assert report.rejected_candidates > 0
+    assert any(event.status == "cached_rejection" for event in report.learning_events)
+
+
+def test_learning_budget_defers_observation_without_changing_classification(tmp_path, monkeypatch) -> None:
+    rules = _learning_rules(max_calls=0)
+    jev = _FakeLearningJev()
+    engine, _ = _learning_engine(monkeypatch, tmp_path, rules, jev)
+    mailbox = _FakeMailbox((1,), writable=True, destinations=("Invoices",))
+
+    report = engine.run(mailbox, apply=False, sort_direction="oldest")
+
+    assert report.messages[0].plan is not None
+    assert report.messages[0].plan.winner_rule_id == "invoice"
+    assert report.learning_calls == 0
+    assert report.deferred_learning == 1
+    assert jev.calls == 0
+
+
+def test_changed_rules_file_keeps_auto_proposal_for_review(tmp_path, monkeypatch) -> None:
+    rules = _learning_rules()
+    rules_path = tmp_path / "rules.toml"
+    write_routing_rules(rules, rules_path)
+    jev = _FakeLearningJev()
+    engine, _ = _learning_engine(monkeypatch, tmp_path, rules, jev, rules_path)
+    mailbox = _FakeMailbox((1,), writable=True, destinations=("Invoices",))
+    changed_rules = _learning_rules(definition="Changed invoice meaning")
+
+    report = engine.run(
+        mailbox,
+        apply=True,
+        sort_direction="oldest",
+        on_result=lambda _message, _run: write_routing_rules(changed_rules, rules_path),
+    )
+
+    assert load_routing_rules(rules_path).rules[0].matchers == ()
+    assert report.new_matchers == 0
+    assert report.review_suggestions == 1
+    assert any(event.status == "merge_review" for event in report.learning_events)
+
+
 def test_delete_without_authorization_is_blocked_and_persisted(tmp_path, monkeypatch) -> None:
     _FakeEvaluator.failing_uids = set()
     _FakeEvaluator.matching_uids = {1}
@@ -402,3 +680,39 @@ def test_processing_engine_rejects_non_boolean_delete_authorization(tmp_path, mo
         engine.run(mailbox, apply=True, allow_delete="yes")
 
     assert mailbox.deleted == []
+
+
+def test_matcher_classification_telemetry_is_reported_without_learning_state(tmp_path, monkeypatch) -> None:
+    _FakeEvaluator.failing_uids = set()
+    _FakeEvaluator.matching_uids = {1}
+    _FakeEvaluator.destination_override = None
+
+    class MatcherEvaluator(_FakeEvaluator):
+        def plan(self, folder, message, rules, *, rule_scope=None):
+            plan = super().plan(folder, message, rules, rule_scope=rule_scope)
+            if plan.winner_rule_id is None:
+                return plan
+            return replace(
+                plan,
+                rule_results=tuple(
+                    replace(result, matcher_ids=("migrated-001",)) if result.rule_id == plan.winner_rule_id else result
+                    for result in plan.rule_results
+                ),
+                model=None,
+                request_id=None,
+                classification_method=ClassificationMethod.MATCHER,
+                winner_matcher_id="migrated-001",
+            )
+
+    monkeypatch.setattr("imapledger.processing_engine.SemanticRoutingEvaluator", MatcherEvaluator)
+    store = ProgressStore(tmp_path / "progress.sqlite3")
+    engine = ProcessingEngine(settings=_settings(), rules=_rules(), progress_store=store)
+    report = engine.run(
+        _FakeMailbox((1,), writable=True, destinations=("Invoices",)),
+        apply=False,
+        sort_direction="oldest",
+    )
+
+    assert report.matcher_classifications == 1
+    assert report.jev_classifications == 0
+    assert report.jev_avoided == 1

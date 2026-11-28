@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..config import Settings
+from ..learning_store import default_learning_path
 from ..mailbox import MailboxError, ProcessingMailbox
 from ..processing_engine import ProcessedMessage, ProcessingEngine, ProcessingReport
 from ..progress_store import ProgressRun, ProgressStore, SortDirection, default_progress_path
@@ -22,6 +23,7 @@ class CleanRequest:
     new_run: bool = False
     retry_errors: bool = False
     progress_db: Path = field(default_factory=default_progress_path)
+    learning_db: Path = field(default_factory=default_learning_path)
     allow_delete: bool = False
 
     def __post_init__(self) -> None:
@@ -47,6 +49,8 @@ class CleanRequest:
             raise ValueError("--retry-errors requires --apply")
         if not isinstance(self.progress_db, Path):
             object.__setattr__(self, "progress_db", Path(self.progress_db))
+        if not isinstance(self.learning_db, Path):
+            object.__setattr__(self, "learning_db", Path(self.learning_db))
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,11 +79,13 @@ class CleanOperation:
         *,
         mailbox_factory: Callable[..., ProcessingMailbox] = ProcessingMailbox,
         progress_store_factory: Callable[[Path], ProgressStore] = ProgressStore,
+        rules_path: Path | None = None,
     ) -> None:
         self._settings = settings
         self._rules = rules
         self._mailbox_factory = mailbox_factory
         self._progress_store_factory = progress_store_factory
+        self._rules_path = Path(rules_path) if rules_path is not None else None
 
     def preflight(self, request: CleanRequest) -> CleanPreflight:
         config_store_folder = self._settings.config_store.folder if self._settings.config_store is not None else None
@@ -137,6 +143,8 @@ class CleanOperation:
                     settings=self._settings,
                     rules=self._rules,
                     progress_store=store,
+                    learning_db=request.learning_db,
+                    rules_path=self._rules_path,
                 ).run(
                     mailbox,
                     apply=request.apply,

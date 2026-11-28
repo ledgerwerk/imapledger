@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass
 
 from .message import MailMessage
@@ -7,16 +9,21 @@ from .rules import RuleError, RuleMatch, describe_match
 
 
 @dataclass(frozen=True, slots=True)
-class RuleCandidate:
+class MatcherCandidate:
     id: str
     match: RuleMatch
     description: str
     auto_safe: bool
     specificity: int
+    fingerprint: str
 
 
-def build_rule_candidates(message: MailMessage) -> tuple[RuleCandidate, ...]:
-    candidates: list[RuleCandidate] = []
+# Compatibility for application code migrated in the next integration step.
+RuleCandidate = MatcherCandidate
+
+
+def build_rule_candidates(message: MailMessage) -> tuple[MatcherCandidate, ...]:
+    candidates: list[MatcherCandidate] = []
     seen: set[tuple[tuple[str, str], ...]] = set()
 
     def add(candidate_id: str, match: RuleMatch, *, auto_safe: bool, specificity: int) -> None:
@@ -24,13 +31,16 @@ def build_rule_candidates(message: MailMessage) -> tuple[RuleCandidate, ...]:
         if identity in seen:
             return
         seen.add(identity)
+        encoded = json.dumps(match.as_dict(), sort_keys=True, separators=(",", ":")).encode()
+        fingerprint = "sha256:" + hashlib.sha256(encoded).hexdigest()
         candidates.append(
-            RuleCandidate(
+            MatcherCandidate(
                 id=candidate_id,
                 match=match,
                 description=describe_match(match),
                 auto_safe=auto_safe,
                 specificity=specificity,
+                fingerprint=fingerprint,
             )
         )
 
@@ -44,12 +54,19 @@ def build_rule_candidates(message: MailMessage) -> tuple[RuleCandidate, ...]:
                 auto_safe=True,
                 specificity=110,
             )
+        if message.list_id.strip():
+            add(
+                "from_address_and_list_id",
+                RuleMatch(from_address=message.from_address, list_id=message.list_id),
+                auto_safe=True,
+                specificity=120,
+            )
         subject_prefix = _conservative_subject_prefix(message.subject)
         if subject_prefix:
             add(
                 "from_address_and_subject_prefix",
                 RuleMatch(from_address=message.from_address, subject_prefix=subject_prefix),
-                auto_safe=True,
+                auto_safe=False,
                 specificity=110,
             )
         sender_domain = _address_domain(message.from_address)

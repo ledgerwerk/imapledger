@@ -36,7 +36,7 @@ def test_rule_migration_apply_uses_preview_and_rejects_stale_file(tmp_path: Path
     applied = operation.apply(fresh_preview)
     assert applied.applied is True
     assert applied.rules.rules[0].id == "github"
-    assert "schema = 4" in path.read_text(encoding="utf-8")
+    assert "schema = 5" in path.read_text(encoding="utf-8")
 
 
 def test_rule_learning_saves_only_against_unchanged_rules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

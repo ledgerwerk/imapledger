@@ -284,6 +284,16 @@ OPERATION_SPECS = (
         ContextRequirement.SELECTED_MESSAGE,
     ),
     _spec(
+        "rule.learning",
+        "rule learning",
+        "Review Matcher learning history and clear suppressions",
+        "Rules",
+        OperationMutability.LOCAL_CONFIG,
+        "Rules workbench learning history",
+        ContextRequirement.CONFIG,
+        ContextRequirement.ROUTING_RULES,
+    ),
+    _spec(
         "rule.test",
         "rule test",
         "Test routing rule",

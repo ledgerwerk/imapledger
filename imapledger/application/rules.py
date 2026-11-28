@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, Literal
 
+from ..learning_store import LearningRecord, LearningStore, default_learning_path
 from ..message import MailMessage
 from ..routing_actions import RuleAction
 from ..routing_config import (
@@ -15,12 +17,12 @@ from ..routing_config import (
     rules_content_fingerprint,
     write_routing_rules,
 )
+from ..routing_models import MatcherOrigin, RuleMatcher, RuleType
 from ..routing_models import RuleSet as RoutingRuleSet
-from ..routing_models import RuleType
 from ..routing_rule_service import RoutingRuleMutationResult, RoutingRuleService
 from ..rule_candidates import RuleCandidate, build_rule_candidates
 from ..rule_learning import learn_existing_rule_proposal
-from ..rules import RuleMatch
+from ..rules import MATCH_FIELDS, RuleError, RuleMatch, describe_match
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,3 +151,158 @@ class RuleLearningOperation:
             source_folder=preview.source_folder,
             expected_rules_fingerprint=preview.base_rules_fingerprint,
         )
+
+
+@dataclass(frozen=True, slots=True)
+class MatcherStatus:
+    rule_id: str
+    matcher: RuleMatcher
+    state: Literal["enabled", "disabled", "stale"]
+    description: str
+
+
+class MatcherManagementOperation:
+    """Shared Rule-owned Matcher lifecycle operations for CLI and TUI."""
+
+    def __init__(
+        self,
+        service: RoutingRuleService,
+        *,
+        account_key: str = "default",
+        learning_store: LearningStore | None = None,
+        learning_path: Path | None = None,
+    ) -> None:
+        self.service = service
+        self.account_key = account_key
+        self.learning_store = learning_store
+        self.learning_path = learning_path
+
+    def list(self, rule_id: str) -> tuple[MatcherStatus, ...]:
+        rules = self.service.load()
+        rule = next((item for item in rules.rules if item.id == rule_id), None)
+        if rule is None:
+            raise RoutingConfigError(f"rule not found: {rule_id}")
+        rows = []
+        for matcher in rule.matchers:
+            stale = matcher.is_stale(rule, rules.default_match_at)
+            state = "stale" if stale else "enabled" if matcher.enabled else "disabled"
+            rows.append(MatcherStatus(rule_id, matcher, state, describe_match(matcher.match)))
+        return tuple(rows)
+
+    def add(self, rule_id: str, matcher_id: str, match: RuleMatch) -> RoutingRuleMutationResult:
+        matcher = RuleMatcher(matcher_id, True, MatcherOrigin.MANUAL, match)
+        return self.service.add_matcher(rule_id, matcher)
+
+    def update(
+        self,
+        rule_id: str,
+        matcher_id: str,
+        replacement_id: str,
+        match: RuleMatch,
+        *,
+        enabled: bool,
+    ) -> RoutingRuleMutationResult:
+        matcher = RuleMatcher(replacement_id, enabled, MatcherOrigin.MANUAL, match)
+        return self.service.update_matcher(rule_id, matcher_id, matcher)
+
+    def set_enabled(self, rule_id: str, matcher_id: str, enabled: bool) -> RoutingRuleMutationResult:
+        return self.service.set_matcher_enabled(rule_id, matcher_id, enabled)
+
+    def remove(self, rule_id: str, matcher_id: str, *, suppress: bool = False) -> RoutingRuleMutationResult:
+        rules = self.service.load()
+        rule = next((item for item in rules.rules if item.id == rule_id), None)
+        if rule is None:
+            raise RoutingConfigError(f"rule not found: {rule_id}")
+        matcher = next((item for item in rule.matchers if item.id == matcher_id), None)
+        if matcher is None:
+            raise RoutingConfigError(f"matcher not found: {rule_id}/{matcher_id}")
+        classification_fingerprint = rule.classification_fingerprint(rules.default_match_at)
+        candidate_fingerprint = _matcher_candidate_fingerprint(matcher.match.as_dict())
+        if suppress and matcher.origin is not MatcherOrigin.LEARNED:
+            raise RoutingConfigError("suppression is only available when deleting a learned Matcher")
+        store = self.learning_store
+        if suppress:
+            store = store or LearningStore(self.learning_path or default_learning_path())
+            store.suppress(
+                account_key=self.account_key,
+                rule_id=rule_id,
+                classification_fingerprint=classification_fingerprint,
+                candidate_fingerprint=candidate_fingerprint,
+                candidate=matcher.match.as_dict(),
+            )
+        try:
+            return self.service.remove_matcher(rule_id, matcher_id)
+        except Exception:
+            if suppress and store is not None:
+                store.forget(
+                    account_key=self.account_key,
+                    rule_id=rule_id,
+                    classification_fingerprint=classification_fingerprint,
+                    candidate_fingerprint=candidate_fingerprint,
+                )
+            raise
+
+    def revalidate(self, rule_id: str, matcher_id: str) -> RoutingRuleMutationResult:
+        rules = self.service.load()
+        rule = next((item for item in rules.rules if item.id == rule_id), None)
+        if rule is None:
+            raise RoutingConfigError(f"rule not found: {rule_id}")
+        matcher = next((item for item in rule.matchers if item.id == matcher_id), None)
+        if matcher is None:
+            raise RoutingConfigError(f"matcher not found: {rule_id}/{matcher_id}")
+        if matcher.origin is not MatcherOrigin.LEARNED:
+            raise RoutingConfigError("only learned Matchers can be revalidated")
+        return self.service.revalidate_matcher(
+            rule_id,
+            matcher_id,
+            expected_classification_fingerprint=rule.classification_fingerprint(rules.default_match_at),
+        )
+
+    def convert_to_manual(self, rule_id: str, matcher_id: str) -> RoutingRuleMutationResult:
+        return self.service.convert_matcher_to_manual(rule_id, matcher_id)
+
+
+class LearningHistoryOperation:
+    """Read learning history and remove explicit candidate suppression."""
+
+    def __init__(
+        self,
+        account_key: str,
+        *,
+        learning_store: LearningStore | None = None,
+        learning_path: Path | None = None,
+    ) -> None:
+        self.account_key = account_key
+        self.store = learning_store or LearningStore(learning_path or default_learning_path())
+
+    def history(self, rule_id: str | None = None, *, limit: int = 100) -> tuple[LearningRecord, ...]:
+        return self.store.history(account_key=self.account_key, rule_id=rule_id, limit=limit)
+
+    def clear_suppression(
+        self,
+        *,
+        rule_id: str,
+        classification_fingerprint: str,
+        candidate_fingerprint: str,
+    ) -> bool:
+        return self.store.clear_suppression(
+            account_key=self.account_key,
+            rule_id=rule_id,
+            classification_fingerprint=classification_fingerprint,
+            candidate_fingerprint=candidate_fingerprint,
+        )
+
+
+def matcher_values(values: dict[str, str]) -> RuleMatch:
+    unknown = set(values) - set(MATCH_FIELDS)
+    if unknown:
+        raise RoutingConfigError(f"unknown Matcher field(s): {', '.join(sorted(unknown))}")
+    try:
+        return RuleMatch(**values)
+    except RuleError as exc:
+        raise RoutingConfigError(str(exc)) from exc
+
+
+def _matcher_candidate_fingerprint(candidate: dict[str, str]) -> str:
+    canonical = json.dumps(candidate, sort_keys=True, separators=(",", ":"))
+    return "sha256:" + sha256(canonical.encode("utf-8")).hexdigest()
