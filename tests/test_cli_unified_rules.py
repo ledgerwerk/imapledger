@@ -8,12 +8,16 @@ from rich.console import Console
 from typer.testing import CliRunner
 
 from imapledger import cli
+from imapledger.application.rules import RuleLearningPreview
 from imapledger.config import ImapSettings, Settings, load_settings, write_settings
+from imapledger.mailbox import MailboxItem
+from imapledger.message import MailMessage
 from imapledger.routing_actions import RuleAction
-from imapledger.routing_config import load_routing_rules, routing_rules_path_for_config
+from imapledger.routing_config import load_routing_rules, routing_rules_path_for_config, write_routing_rules
 from imapledger.routing_models import (
     ClassificationMethod,
     EvaluationState,
+    LearningMode,
     MatcherOrigin,
     RoutingPlan,
     RoutingRule,
@@ -22,6 +26,7 @@ from imapledger.routing_models import (
     RuleSet,
     RuleType,
 )
+from imapledger.rule_candidates import build_rule_candidates
 from imapledger.rules import RuleMatch
 
 
@@ -418,3 +423,91 @@ def test_cli_explain_identifies_matcher_provenance_and_skipped_jev(monkeypatch) 
     assert "Matcher: sender (manual)" in text
     assert "Condition: from=updates@example.org" in text
     assert "JEV: skipped" in text
+
+
+def test_rule_learn_accepts_spam_recipe_and_explicitly_saves_review(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    config = tmp_path / "config.toml"
+    _write_config(config)
+    spam = RoutingRule(
+        "spam",
+        True,
+        RuleType.RECIPE,
+        action=RuleAction.MOVE,
+        destination="INBOX.Junk",
+        recipe="spam",
+        source_folders=("INBOX",),
+        learning=LearningMode.OFF,
+    )
+    write_routing_rules(RuleSet((spam,)), routing_rules_path_for_config(config))
+    message = MailMessage(
+        uid=43930,
+        subject="Spam",
+        sender="Ledger <support@example.org>",
+        recipients=(),
+        date="",
+        body="",
+        from_address="support@example.org",
+    )
+    candidate = next(item for item in build_rule_candidates(message) if item.id == "from_address_exact")
+    preview = RuleLearningPreview(
+        target_rule_id="spam",
+        base_rules_fingerprint="rules-fingerprint",
+        source_folder="INBOX.Junk",
+        uid=43930,
+        semantic_fit=0.88,
+        selected_candidate=candidate,
+        candidate_confidence=0.89,
+        safe_probability=0.80,
+        proposed_matcher=candidate.match,
+        status="review",
+    )
+
+    class FakeOperation:
+        save_acceptances: list[bool] = []
+
+        def propose(self, *_args, **_kwargs):
+            return preview
+
+        def save(self, _preview, _service, *, accept_review=False):
+            self.save_acceptances.append(accept_review)
+            return SimpleNamespace(changed_rule_id="spam")
+
+    class FakeMailbox:
+        def __init__(self, **kwargs):
+            assert kwargs["writable"] is False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def fetch_uid(self, uid: int):
+            return MailboxItem(uid=uid, message=message)
+
+    monkeypatch.setattr(cli, "RuleLearningOperation", FakeOperation)
+    monkeypatch.setattr(cli, "ScopedMailbox", FakeMailbox)
+    monkeypatch.setattr(cli, "_resolve_password", lambda _imap: "password")
+    runner = CliRunner()
+    common = ["rule", "learn", "spam", "--folder", "INBOX.Junk", "--uid", "43930", "--config", str(config)]
+
+    inspected = runner.invoke(cli.app, [*common, "--preview"])
+    assert inspected.exit_code == 0, inspected.output
+    assert "classifier: recipe/spam (Spam / scam)" in inspected.output
+    assert "target scope: INBOX" in inspected.output
+    assert "outside the target Rule's active source scope" in inspected.output
+    assert "Preview only. No Matcher was saved." in inspected.output
+    assert FakeOperation.save_acceptances == []
+
+    saved = runner.invoke(cli.app, [*common, "--yes"])
+    assert saved.exit_code == 0, saved.output
+    assert "Saved learned Matcher to spam." in saved.output
+    assert FakeOperation.save_acceptances == [True]
+
+    confirmed = runner.invoke(cli.app, common, input="y\n")
+    assert confirmed.exit_code == 0, confirmed.output
+    assert "Saved learned Matcher to spam." in confirmed.output
+    assert FakeOperation.save_acceptances == [True, True]

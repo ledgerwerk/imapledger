@@ -22,7 +22,7 @@ The TUI is the interactive frontend for mailbox browsing, unified rules, progres
 | `X`                    | Open multi-folder rule preview/apply options                          |
 | `c`                    | Evaluate rules for the selected message                               |
 | `e`                    | Explain the current evaluation without rerunning it                   |
-| `l`                    | Learn a matcher for an existing semantic rule                         |
+| `l`                    | Learn a Matcher for a semantic or JEV-backed recipe Rule              |
 | `a`                    | Apply the displayed MOVE or authorized DELETE plan after confirmation |
 | `R`                    | Open the unified Rules workbench                                      |
 | `p` / `d`              | Inspect routing progress / open system diagnostics                    |
@@ -58,7 +58,7 @@ Press `e` to explain the existing evaluation. It does not send a second model re
 
 Press `R` to open the schema-5 Rules workbench. Rules are global by default, and an empty workbench clearly states that no automatic actions are configured. Browse the shared recipe catalog with search and category filters, then edit the Rule ID, scope, action, destination, definition, learning mode, and advanced recipe options. Open a Rule's Matcher center to browse provenance and stale status, add or edit manual Matchers, enable/disable, remove, and revalidate learned Matchers. Preview the resulting TOML before saving. The workbench also supports priority changes, read-only tests, full-pipeline evaluation, explicit migration of older rule files, learning history/suppression controls, and confirmed Rule removal. The global Matcher tier runs before JEV fallback; otherwise mail stays in place. Spam is an ordinary recipe, never an automatic or reserved Rule.
 
-Press `l` with a message selected to choose an existing semantic rule and preview a deterministic matcher proposal. Saving changes only the rules file, after fit, safety, duplicate, conflict, and stale-fingerprint checks. The example message is not moved. Config Ledger cannot be a learning source.
+Press `l` with a message selected to choose an existing semantic or JEV-backed recipe Rule, including Spam, and preview a deterministic Matcher proposal. The screen names the target classifier and source scope, and warns when the example is outside that scope. Saving changes only the rules file after fit, safety, duplicate, conflict, and stale-fingerprint checks; the example message is not routed, moved, or deleted. A review proposal has an explicit `Save reviewed Matcher` action, while Close is the safe default focus. Header-only and DELETE Rules cannot be learned. Config Ledger cannot be a learning source.
 
 `clean FOLDER` is a deprecated CLI adapter, not a separate TUI workflow. The TUI has no Legacy Clean screen or binding.
 

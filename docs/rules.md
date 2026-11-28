@@ -70,7 +70,7 @@ recipe = "spam"
 action = "move"
 destination = "INBOX.Junk"
 source_folders = ["INBOX"]
-
+learning = "off"
 [rules.rule.options]
 legitimate_veto_at = 0.80
 phishing_match_at = 0.90
@@ -113,7 +113,8 @@ imapledger rule matcher add receipts --id shop-receipts --from-domain shop.examp
 imapledger rule matcher disable receipts shop-receipts
 imapledger rule matcher revalidate receipts learned-1234
 imapledger rule evaluate --folder INBOX --uid 43724
-imapledger rule learn receipts --folder INBOX --uid 43724 --preview
+imapledger rule learn spam --folder INBOX.Junk --uid 43724 --preview
+imapledger rule learn spam --folder INBOX.Junk --uid 43724
 imapledger rule learning receipts
 imapledger rule matcher remove receipts learned-1234 --suppress
 imapledger rule learning receipts --clear-suppression sha256:<candidate-fingerprint>
@@ -122,7 +123,12 @@ imapledger rule remove receipts
 
 `rule add` creates a global Rule unless `--source-folder` is supplied. A Rule's enabled Matchers are checked globally before JEV fallback. Conditions within one Matcher are AND; Matchers attached to a Rule are OR. `rule evaluate` reports the classifier, Matcher provenance, skipped semantic evaluations, and JEV details for one exact folder and UID without applying actions. Matcher `add` creates a manual Matcher locally and does not call JEV. Learned Matchers record their Rule-definition fingerprint; they remain active but show stale status after relevant Rule changes until you explicitly revalidate them.
 
-Learning modes are `off`, `review`, and `auto`. Review is the default. Auto mode only accepts candidates above the configured confidence, generalization-safety, and competing-Rule-exclusivity thresholds; DELETE Rules never automatically activate a learned Matcher. The local cache and history database defaults to `$XDG_STATE_HOME/imapledger/learning.sqlite3`, or `~/.local/state/imapledger/learning.sqlite3`. Removing a learned Matcher with `--suppress` prevents that candidate from being proposed again. Use `rule learning` to inspect history and `--clear-suppression` to reverse that choice.
+Learning modes (`off`, `review`, `auto`) control configured background learning during batch processing. A semantic Rule with no per-Rule setting uses `rules.learning.default_mode` (default `review`). A recipe Rule with no `learning` key defaults to `off`, even when the global default is `review`, preserving existing recipe behavior. Set `learning = "review"` or `"auto"` on a recipe Rule to opt into background learning. The global `min_semantic_confidence` threshold applies to semantic and recipe classifiers.
+
+During a rule run, `review` records candidate proposals for inspection. `auto` merges a Matcher only when its confidence, generalization safety, and competing-Rule exclusivity meet the configured thresholds and the batch apply completes successfully. DELETE Rules are not eligible for learning. Preview-only runs do not persist automatic Matchers.
+
+Manual learning with the TUI `l` workflow or `rule learn` is separate from background learning and remains available when a Rule's learning mode is `off`. It can target semantic or JEV-backed recipe Rules, including Spam. The CLI asks before saving unless `--preview` is used (which does not save) or `--yes` is supplied. The example message can be outside the target Rule's source scope. Learning only updates the Rule's deterministic Matcher configuration; it does not move or delete the example. Review proposals require explicit save confirmation, and header-only and DELETE Rules are not learnable.
+The local learning cache and history database defaults to `$XDG_STATE_HOME/imapledger/learning.sqlite3`, or `~/.local/state/imapledger/learning.sqlite3`. Removing a learned Matcher with `--suppress` prevents that candidate from being proposed again. Use `rule learning` to inspect history and `--clear-suppression` to reverse that choice.
 
 ## Preview, apply, and deletion safety
 

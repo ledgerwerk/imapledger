@@ -375,6 +375,41 @@ def test_deterministic_recipe_match_skips_model_questions(monkeypatch: pytest.Mo
     assert plan.rule_results[0].detail == "matched by deterministic Matcher"
 
 
+def test_learned_spam_matcher_is_scoped_and_skips_jev(monkeypatch: pytest.MonkeyPatch) -> None:
+    from dataclasses import replace
+
+    fake = FakeJev({})
+    _install_jev(monkeypatch, fake)
+    base = RoutingRule(
+        "spam",
+        True,
+        RuleType.RECIPE,
+        destination="INBOX.Junk",
+        action=RuleAction.MOVE,
+        recipe="spam",
+        source_folders=("INBOX",),
+    )
+    matcher = RuleMatcher(
+        "learned-sender",
+        True,
+        MatcherOrigin.LEARNED,
+        RuleMatch(from_address="sender@example.org"),
+        learned_for=base.classification_fingerprint(),
+    )
+    rule = replace(base, matchers=(matcher,))
+
+    with SemanticRoutingEvaluator() as evaluator:
+        in_scope = evaluator.plan("INBOX", _message(), RuleSet((rule,)))
+        out_of_scope = evaluator.plan("INBOX.Junk", _message(), RuleSet((rule,)))
+
+    assert fake.calls == []
+    assert in_scope.classification_method is ClassificationMethod.MATCHER
+    assert in_scope.winner_rule_id == "spam"
+    assert in_scope.winner_matcher_id == "learned-sender"
+    assert out_of_scope.classification_method is ClassificationMethod.NONE
+    assert out_of_scope.winner_rule_id is None
+
+
 def test_recipe_model_exception_produces_error_and_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     _install_jev(monkeypatch, FakeJev({}, failure=RuntimeError("offline")))
 

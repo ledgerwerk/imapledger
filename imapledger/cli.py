@@ -65,9 +65,17 @@ from .routing_config import (
     routing_rules_path_for_config,
     write_routing_rules,
 )
-from .routing_models import LearningMode, RoutingPlan, RoutingRule, RuleEvidenceSettings, RuleType
+from .routing_models import (
+    LearningMode,
+    RoutingPlan,
+    RoutingRule,
+    RuleEvidenceSettings,
+    RuleType,
+    rule_supports_learning,
+)
 from .routing_models import RuleSet as RoutingRuleSet
 from .routing_rule_service import RoutingRuleService
+from .rule_learning import build_rule_learning_context
 from .rule_recipes import get_recipe, list_recipes, materialize_recipe
 from .rules import RuleMatch, describe_match
 
@@ -1014,7 +1022,7 @@ def rule_apply(
 
 @rule_app.command("learn")
 def rule_learn(
-    rule_id: str = typer.Argument(..., help="Existing semantic rule to strengthen"),
+    rule_id: str = typer.Argument(..., help="Existing JEV-backed Rule to strengthen"),
     folder: str = typer.Option(..., "--folder", help="Folder containing the exact message UID"),
     uid: int = typer.Option(..., "--uid", min=1, help="Exact message UID to learn from"),
     preview_only: bool = typer.Option(False, "--preview", help="Show the proposal without saving"),
@@ -1022,7 +1030,7 @@ def rule_learn(
     config: Path = typer.Option(default_config_path(), "--config", help="Configuration file"),  # noqa: B008
     verbose: bool = typer.Option(False, "-v", "--verbose", help="Print safe IMAP operation progress"),
 ) -> None:
-    """Strengthen an existing semantic rule with one safe deterministic matcher."""
+    """Learn a deterministic Matcher for an existing semantic or recipe Rule."""
     if uid < 1:
         raise typer.BadParameter("UID must be a positive integer")
     try:
@@ -1040,8 +1048,8 @@ def rule_learn(
     if target_rule is None:
         err_console.print(f"Rule not found: {rule_id}", markup=False)
         raise typer.Exit(2)
-    if target_rule.type is not RuleType.SEMANTIC:
-        raise typer.BadParameter("learning can only strengthen an existing semantic rule")
+    if not rule_supports_learning(target_rule):
+        raise typer.BadParameter("learning requires a Rule with a JEV fallback and a non-DELETE action")
 
     password = _resolve_password(settings.imap)
     try:
@@ -1078,10 +1086,19 @@ def rule_learn(
 
     console.print(f"example {folder} UID {uid}", markup=False)
     console.print(f"target rule: {rule_id}", markup=False)
+    context = build_rule_learning_context(target_rule).to_dict()
+    if target_rule.type is RuleType.RECIPE:
+        console.print(f"classifier: recipe/{target_rule.recipe} ({context['title']})", markup=False)
+    else:
+        console.print("classifier: semantic", markup=False)
+    target_scope = ", ".join(target_rule.source_folders) or "all folders"
+    console.print(f"target scope: {target_scope}", markup=False)
+    if not target_rule.applies_to_source(folder):
+        console.print("note: the example is outside the target Rule's active source scope", markup=False)
     console.print(f"From: {_safe_text(message.sender)}", markup=False)
     console.print(f"Subject: {_safe_text(message.subject)}", markup=False)
     if proposal.semantic_fit is not None:
-        console.print(f"semantic fit: {proposal.semantic_fit:.2f}", markup=False)
+        console.print(f"classification fit: {proposal.semantic_fit:.2f}", markup=False)
     if proposal.selected_candidate is not None:
         console.print(f"Candidate: {proposal.selected_candidate.description}", markup=False)
     if proposal.candidate_confidence is not None:
@@ -1092,22 +1109,37 @@ def rule_learn(
         console.print(f"Proposed matcher: {describe_match(proposal.proposed_matcher)}", markup=False)
     console.print(f"Proposal status: {proposal.status}", markup=False)
     if proposal.status == "conflict" and proposal.conflict_rule_id is not None:
-        console.print(f"Matcher conflicts with higher-priority rule {proposal.conflict_rule_id}.", markup=False)
-    if proposal.status != "auto" or proposal.proposed_matcher is None:
-        console.print("No matcher was saved.", markup=False)
+        console.print(
+            f"This Matcher is already owned by higher-priority Rule {proposal.conflict_rule_id}.",
+            markup=False,
+        )
+    saveable = (
+        proposal.status in {"auto", "review"}
+        and proposal.proposed_matcher is not None
+        and proposal.conflict_rule_id is None
+    )
+    if not saveable:
+        console.print("No Matcher was saved.", markup=False)
         return
     if preview_only:
-        console.print("Preview only. No matcher was saved.", markup=False)
+        console.print("Preview only. No Matcher was saved.", markup=False)
         return
-    if not yes and not typer.confirm("Save matcher to this rule?", default=False):
-        console.print("No matcher was saved.", markup=False)
+    if not yes and not typer.confirm(
+        f"Save {'reviewed ' if proposal.status == 'review' else ''}Matcher to {rule_id}?",
+        default=False,
+    ):
+        console.print("No Matcher was saved.", markup=False)
         return
     try:
-        result = operation.save(proposal, RoutingRuleService(routing_rules_path_for_config(config)))
+        result = operation.save(
+            proposal,
+            RoutingRuleService(routing_rules_path_for_config(config)),
+            accept_review=proposal.status == "review",
+        )
     except (RoutingConfigError, ValueError) as exc:
         err_console.print(f"Rules error: {exc}", markup=False)
         raise typer.Exit(1) from exc
-    console.print(f"Saved matcher to rule {result.changed_rule_id}", markup=False)
+    console.print(f"Saved learned Matcher to {result.changed_rule_id}.", markup=False)
 
 
 @matcher_app.command("list")

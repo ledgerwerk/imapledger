@@ -17,11 +17,11 @@ from ..routing_config import (
     rules_content_fingerprint,
     write_routing_rules,
 )
-from ..routing_models import MatcherOrigin, RuleMatcher, RuleType
+from ..routing_models import MatcherOrigin, RuleMatcher, rule_supports_learning
 from ..routing_models import RuleSet as RoutingRuleSet
 from ..routing_rule_service import RoutingRuleMutationResult, RoutingRuleService
 from ..rule_candidates import RuleCandidate, build_rule_candidates
-from ..rule_learning import learn_existing_rule_proposal
+from ..rule_learning import build_rule_learning_context, learn_existing_rule_proposal
 from ..rules import MATCH_FIELDS, RuleError, RuleMatch, describe_match
 
 
@@ -73,12 +73,13 @@ class RuleLearningPreview:
     proposed_matcher: RuleMatch | None
     status: Literal["auto", "review", "no-safe-candidate", "message-does-not-fit-rule", "conflict"]
     conflict_rule_id: str | None = None
+    target_rule_context: dict[str, object] | None = None
     model: str | None = None
     request_id: str | None = None
 
 
 class RuleLearningOperation:
-    """Propose and save a safe deterministic matcher for an existing semantic rule."""
+    """Propose and save a safe deterministic Matcher for an existing Rule."""
 
     def propose(
         self,
@@ -96,8 +97,8 @@ class RuleLearningOperation:
         if target_index is None:
             raise RoutingConfigError(f"rule not found: {target_rule_id}")
         target = existing_rules.rules[target_index]
-        if target.type is not RuleType.SEMANTIC:
-            raise RoutingConfigError("learning can only strengthen an existing semantic rule")
+        if not rule_supports_learning(target):
+            raise RoutingConfigError("learning requires a Rule with a JEV fallback and a non-DELETE action")
         candidates = tuple(
             candidate for candidate in build_rule_candidates(message) if candidate.match not in target.match_any
         )
@@ -110,7 +111,7 @@ class RuleLearningOperation:
         )
         status = proposal.status
         conflict_rule_id = None
-        if proposal.candidate is not None and status == "auto":
+        if proposal.candidate is not None and status in {"auto", "review"}:
             for earlier in existing_rules.rules[:target_index]:
                 if (
                     earlier.enabled
@@ -132,6 +133,7 @@ class RuleLearningOperation:
             proposed_matcher=proposal.candidate.match if proposal.candidate is not None else None,
             status=status,
             conflict_rule_id=conflict_rule_id,
+            target_rule_context=build_rule_learning_context(target).to_dict(),
             model=proposal.model,
             request_id=proposal.request_id,
         )
@@ -140,11 +142,17 @@ class RuleLearningOperation:
         self,
         preview: RuleLearningPreview,
         service: RoutingRuleService,
+        *,
+        accept_review: bool = False,
     ) -> RoutingRuleMutationResult:
         if preview.conflict_rule_id is not None:
             raise RoutingConfigError(f"matcher is already attached to higher-priority rule {preview.conflict_rule_id}")
-        if preview.status != "auto" or preview.proposed_matcher is None:
-            raise RoutingConfigError("only an automatically accepted matcher proposal can be saved")
+        if preview.proposed_matcher is None:
+            raise RoutingConfigError("learning proposal has no Matcher candidate to save")
+        if preview.status == "review" and not accept_review:
+            raise RoutingConfigError("review proposal requires explicit human acceptance")
+        if preview.status != "auto" and not (preview.status == "review" and accept_review):
+            raise RoutingConfigError("only auto or explicitly accepted review proposals can be saved")
         return service.add_learned_matcher(
             preview.target_rule_id,
             preview.proposed_matcher,

@@ -455,7 +455,9 @@ def test_matcher_learning_is_typed_exclusive_and_fingerprinted() -> None:
     assert proposal.exclusive_probability == 0.99
     assert "PRIVATE BODY MUST NOT BE SHARED" not in str(state)
     assert state["semantic_confidence"] == 0.99
-    assert state["competing_rules"] == [{"id": "invoice", "definition": "Supplier invoices"}]
+    assert state["competing_rules"][0]["id"] == "invoice"
+    assert state["competing_rules"][0]["kind"] == "semantic"
+    assert state["competing_rules"][0]["description"] == "Supplier invoices"
 
     learned = proposal.to_matcher(id="learned-sender", rule=target, default_match_at=0.90)
     assert learned.origin is MatcherOrigin.LEARNED
@@ -527,8 +529,23 @@ def test_review_and_delete_rules_never_auto_learn(action: RuleAction, learning: 
         learning=learning,
     )
     candidates = build_rule_candidates(_message())
+    jev = FakeMatcherJev("from_address_exact")
+    if action is RuleAction.DELETE:
+        with pytest.raises(RuleError, match="non-DELETE action"):
+            learn_matcher_proposal(
+                jev,
+                message=_message(),
+                target_rule=target,
+                competing_rules=(),
+                candidates=candidates,
+                semantic_confidence=0.99,
+                policy=LearningPolicy(),
+            )
+        assert jev.calls == []
+        return
+
     proposal = learn_matcher_proposal(
-        FakeMatcherJev("from_address_exact"),
+        jev,
         message=_message(),
         target_rule=target,
         competing_rules=(),
@@ -573,3 +590,37 @@ def test_matcher_learning_none_candidate_and_empty_candidates_do_not_mutate() ->
     )
     assert empty.status == "none"
     assert no_candidates_jev.calls == []
+
+
+def test_recipe_rule_learning_context_uses_recipe_metadata() -> None:
+    target = RoutingRule(
+        "spam",
+        True,
+        RuleType.RECIPE,
+        action=RuleAction.MOVE,
+        destination="INBOX.Junk",
+        recipe="spam",
+        options={"legitimate_veto_at": 0.80},
+        source_folders=("INBOX",),
+    )
+    candidates = build_rule_candidates(_message(from_address="support@example.org"))
+    jev = FakeJev("from_address_exact")
+
+    proposal = learn_existing_rule_proposal(
+        message=_message(from_address="support@example.org"),
+        target_rule=target,
+        candidates=candidates,
+        match_threshold=0.90,
+        jev_factory=lambda: jev,
+    )
+
+    _, state = jev.calls[0]
+    context = state["target_rule"]
+    assert proposal.status == "auto"
+    assert context["kind"] == "recipe"
+    assert context["recipe"] == "spam"
+    assert context["title"] == "Spam / scam"
+    assert context["revision"] == "spam-v2"
+    assert context["options"] == {"legitimate_veto_at": 0.80}
+    assert context["source_folders"] == ["INBOX"]
+    assert context["classifier"]["type"] == "recipe"

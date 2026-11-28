@@ -209,7 +209,8 @@ def _parse_routing_rule(
             get_runtime_recipe(recipe or "").validate_options(options)
         except (TypeError, ValueError) as exc:
             raise RoutingConfigError(f"invalid options for recipe {recipe!r}: {exc}") from exc
-    learning = value.get("learning", default_learning_mode if definition is not None else LearningMode.OFF)
+    learning_default = default_learning_mode if rule_type is RuleType.SEMANTIC else LearningMode.OFF
+    learning = value.get("learning", learning_default)
     try:
         return RoutingRule(
             id=rule_id,

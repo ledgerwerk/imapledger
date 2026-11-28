@@ -20,9 +20,16 @@ from ..application.rules import RuleLearningPreview, RuleMigrationPreview
 from ..learning_store import LearningRecord
 from ..routing_actions import RuleAction
 from ..routing_config import RULE_SCHEMA, render_routing_rules
-from ..routing_models import LearningMode, MatcherOrigin, RoutingRule, RuleMatcher, RuleType
+from ..routing_models import (
+    LearningMode,
+    MatcherOrigin,
+    RoutingRule,
+    RuleMatcher,
+    RuleType,
+    rule_supports_learning,
+)
 from ..routing_models import RuleSet as RoutingRuleSet
-from ..rule_recipes import get_runtime_recipe, list_recipes
+from ..rule_recipes import get_recipe, get_runtime_recipe, list_recipes
 from ..rules import MATCH_FIELDS, RuleError, RuleMatch, describe_match, validate_rule_id
 from .modal import KeyboardModalScreen
 
@@ -699,40 +706,57 @@ class RoutingRuleEditorScreen(KeyboardModalScreen[RoutingRule | None]):
         )
 
 
+def learning_rule_label(rule: RoutingRule) -> str:
+    if rule.type is RuleType.RECIPE:
+        spec = get_recipe(rule.recipe or "")
+        return f"{rule.id} · recipe · {spec.title}"
+    return f"{rule.id} · semantic · {rule.definition or ''}"
+
+
 class RuleLearnTargetScreen(KeyboardModalScreen[str | None]):
     BINDINGS = [("escape", "cancel", "Cancel")]
     CSS = """
     RuleLearnTargetScreen { align: center middle; }
-    #learn-target-box { width: 72; height: auto; border: round $accent; padding: 1 2; background: $surface; }
+    #learn-target-box { width: 78; height: auto; border: round $accent; padding: 1 2; background: $surface; }
     #learn-target-buttons { height: 3; align-horizontal: right; }
     #learn-target-buttons Button { margin-left: 1; }
     """
 
-    def __init__(self, folder: str, uid: int, rules: RoutingRuleSet) -> None:
+    def __init__(self, folder: str, uid: int, rules: RoutingRuleSet | tuple[RoutingRule, ...]) -> None:
         super().__init__()
         self.folder = folder
         self.uid = uid
-        self.rules = tuple(rule for rule in rules.rules if rule.type is RuleType.SEMANTIC)
+        candidates = rules.rules if isinstance(rules, RoutingRuleSet) else rules
+        self.rules = tuple(rule for rule in candidates if rule_supports_learning(rule))
 
     def compose(self) -> ComposeResult:
-        options = [(f"{rule.id} · {rule.description}", rule.id) for rule in self.rules]
+        options = [(learning_rule_label(rule), rule.id) for rule in self.rules]
         with Vertical(id="learn-target-box"):
             yield Static(f"Learn this mail from {self.folder} UID {self.uid}", markup=False)
-            yield Label("Strengthen an existing semantic rule")
+            yield Label("Choose the Rule that this message should teach")
             yield Select(
                 options,
                 value=self.rules[0].id if self.rules else Select.NULL,
                 allow_blank=not self.rules,
                 id="learn-target-rule",
             )
-            yield Static("Learning only adds a deterministic matcher. The example message is not moved.", markup=False)
+            yield Static(
+                self._target_details(self.rules[0] if self.rules else None),
+                id="learn-target-details",
+                markup=False,
+            )
+            yield Static("Learning only adds a deterministic Matcher. The example message is not moved.", markup=False)
             with Horizontal(id="learn-target-buttons"):
-                yield Button("Preview matcher", id="learn-preview", disabled=not bool(self.rules), variant="primary")
+                yield Button("Preview Matcher", id="learn-preview", disabled=not bool(self.rules), variant="primary")
                 yield Button("Cancel", id="learn-cancel")
 
     def on_mount(self) -> None:
         super().on_mount()
         self.query_one("#learn-target-rule", Select).focus()
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        if event.select.id == "learn-target-rule":
+            self.query_one("#learn-target-details", Static).update(self._target_details(self._selected_rule()))
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "learn-cancel":
@@ -743,6 +767,32 @@ class RuleLearnTargetScreen(KeyboardModalScreen[str | None]):
 
     def action_cancel(self) -> None:
         self.dismiss(None)
+
+    def _selected_rule(self) -> RoutingRule | None:
+        rule_id = self.query_one("#learn-target-rule", Select).value
+        return next((rule for rule in self.rules if rule.id == rule_id), None)
+
+    def _target_details(self, rule: RoutingRule | None) -> str:
+        if rule is None:
+            return "No learnable Rule is available."
+        scope = ", ".join(rule.source_folders) or "all folders"
+        action = rule.action.value
+        if rule.action is RuleAction.MOVE:
+            action += f" to {rule.destination}"
+        lines = [
+            f"Target Rule: {rule.id}",
+            f"Action: {action}",
+            f"Target source scope: {scope}",
+            f"Rule enabled: {'yes' if rule.enabled else 'no'}",
+        ]
+        if not rule.applies_to_source(self.folder):
+            lines.extend(
+                (
+                    "This example is outside the target Rule's active source scope.",
+                    "It can still be used to teach the Rule.",
+                )
+            )
+        return "\n".join(lines)
 
 
 class RuleLearnPreviewScreen(KeyboardModalScreen[bool]):
@@ -762,18 +812,36 @@ class RuleLearnPreviewScreen(KeyboardModalScreen[bool]):
 
     def compose(self) -> ComposeResult:
         preview = self.preview
+        context = preview.target_rule_context or {}
+        kind = context.get("kind", "semantic")
+        if kind == "recipe":
+            classifier = f"recipe/{context.get('recipe', '')} · {context.get('title', '')}"
+        else:
+            classifier = "semantic"
+        source_folders = context.get("source_folders", [])
+        scope = ", ".join(source_folders) if isinstance(source_folders, list) and source_folders else "all folders"
+        status = "Needs review" if preview.status == "review" else preview.status
         lines = [
-            f"Source: {self.folder} UID {self.uid}",
-            f"Target rule: {preview.target_rule_id}",
-            f"Proposal status: {preview.status}",
+            f"Source example: {self.folder} UID {self.uid}",
+            f"Target Rule: {preview.target_rule_id}",
+            f"Target classifier: {classifier}",
+            f"Target active source scope: {scope}",
+            f"Proposal status: {status}",
         ]
         if preview.semantic_fit is not None:
-            lines.append(f"Semantic fit: {preview.semantic_fit:.2f}")
+            lines.append(f"Classification fit: {preview.semantic_fit:.2f}")
+        if preview.status == "review":
+            lines.extend(
+                (
+                    "JEV found a candidate but it is below automatic-learning thresholds.",
+                    "Review the condition carefully before saving.",
+                )
+            )
         if preview.selected_candidate is not None:
             lines.extend(
                 (
                     f"Candidate: {preview.selected_candidate.description}",
-                    f"Matcher: {describe_match(preview.selected_candidate.match)}",
+                    f"Matcher condition: {describe_match(preview.selected_candidate.match)}",
                 )
             )
         if preview.candidate_confidence is not None:
@@ -781,14 +849,22 @@ class RuleLearnPreviewScreen(KeyboardModalScreen[bool]):
         if preview.safe_probability is not None:
             lines.append(f"Generalization safety: {preview.safe_probability:.2f}")
         if preview.conflict_rule_id is not None:
-            lines.append(f"Conflict: the same matcher is attached to higher-priority rule {preview.conflict_rule_id}.")
-        saveable = preview.status == "auto" and preview.proposed_matcher is not None
-        if not saveable:
-            lines.append("No matcher can be saved from this proposal.")
+            lines.append(
+                f"This Matcher is already owned by higher-priority Rule "
+                f"{preview.conflict_rule_id}. No Matcher was saved."
+            )
+        saveable = (
+            preview.status in {"auto", "review"}
+            and preview.proposed_matcher is not None
+            and preview.conflict_rule_id is None
+        )
+        if not saveable and preview.conflict_rule_id is None:
+            lines.append("No Matcher can be saved from this proposal.")
+        button_label = "Save reviewed Matcher" if preview.status == "review" else "Save Matcher"
         with Vertical(id="learn-preview-box"):
             yield Static("\n".join(lines), markup=False)
             with Horizontal(id="learn-preview-buttons"):
-                yield Button("Save matcher", id="learn-save", disabled=not saveable, variant="primary")
+                yield Button(button_label, id="learn-save", disabled=not saveable, variant="primary")
                 yield Button("Close", id="learn-close")
 
     def on_mount(self) -> None:

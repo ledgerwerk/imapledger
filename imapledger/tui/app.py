@@ -71,7 +71,7 @@ from ..remote_images import RemoteImageLoader
 from ..routing_action_service import RoutingActionReceipt
 from ..routing_actions import RuleAction
 from ..routing_config import RULE_SCHEMA, routing_rules_path_for_config
-from ..routing_models import RoutingAction, RoutingPlan, RoutingRule, RuleMatcher
+from ..routing_models import RoutingAction, RoutingPlan, RoutingRule, RuleMatcher, rule_supports_learning
 from ..routing_models import RuleSet as RoutingRuleSet
 from ..routing_rule_service import RoutingRuleService
 from ..rule_recipes import get_recipe, materialize_recipe
@@ -2180,11 +2180,12 @@ class MailReviewApp(App[None]):
             if detail.folder == self.settings.config_store.folder:
                 self._set_status("Config Ledger cannot be used as a learning source.")
                 return
-        if not any(rule.type.value == "semantic" for rule in self.routing_rules.rules):
-            self._set_status("Create a semantic rule before learning a matcher.")
+        learnable_rules = tuple(rule for rule in self.routing_rules.rules if rule_supports_learning(rule))
+        if not learnable_rules:
+            self._set_status("No learnable Rule exists. Create a semantic Rule or a JEV-backed recipe Rule first.")
             return
         self.push_screen(
-            RuleLearnTargetScreen(detail.folder, detail.item.uid, self.routing_rules),
+            RuleLearnTargetScreen(detail.folder, detail.item.uid, learnable_rules),
             lambda target_rule_id: self._rule_learn_target_selected(detail, target_rule_id),
         )
 
@@ -2233,12 +2234,28 @@ class MailReviewApp(App[None]):
             return
         try:
             operation = RuleLearningOperation()
-            result = await asyncio.to_thread(operation.save, preview, self.routing_rule_service)
+            result = await asyncio.to_thread(
+                operation.save,
+                preview,
+                self.routing_rule_service,
+                accept_review=preview.status == "review",
+            )
             self._replace_routing_rules(result.rules)
             await self._reanalyze_current_message()
-            self._activity.append(f"Saved learned matcher to rule {result.changed_rule_id}.")
+            saved_rule = next(
+                (rule for rule in result.rules.rules if rule.id == result.changed_rule_id),
+                None,
+            )
+            message = f"Saved learned Matcher to {result.changed_rule_id}."
+            if saved_rule is not None and not saved_rule.applies_to_source(preview.source_folder):
+                scope = ", ".join(saved_rule.source_folders)
+                message += (
+                    f" The example is in {preview.source_folder}, outside {saved_rule.id}'s source scope ({scope})."
+                    " The Matcher will apply in the Rule's configured source folders."
+                )
+            self._activity.append(message)
             self._render_activity()
-            self._set_status(result.detail)
+            self._set_status(message)
             self._open_routing_rules()
         except Exception as exc:
             self._set_status(f"Matcher save failed: {type(exc).__name__}.")

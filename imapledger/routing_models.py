@@ -229,15 +229,16 @@ class RoutingRule:
         object.__setattr__(self, "match", matchers[0].match if len(matchers) == 1 else None)
         if definition is None and rule_type is not RuleType.RECIPE and not matchers:
             raise RoutingModelError("rule without a definition requires at least one Matcher")
+        supports_learning = definition is not None or rule_type is RuleType.RECIPE
         learning = self.learning
         if learning is None:
-            learning = LearningMode.OFF if definition is None else LearningMode.REVIEW
+            learning = LearningMode.REVIEW if supports_learning else LearningMode.OFF
         try:
             learning = LearningMode(learning)
         except (TypeError, ValueError) as exc:
             raise RoutingModelError("rule learning must be off, review, or auto") from exc
-        if definition is None and learning is not LearningMode.OFF:
-            raise RoutingModelError("rule without a definition must have learning off")
+        if not supports_learning and learning is not LearningMode.OFF:
+            raise RoutingModelError("rules without a JEV fallback must have learning off")
         if action is RuleAction.DELETE and learning is LearningMode.AUTO:
             raise RoutingModelError("DELETE rules cannot use automatic Matcher learning")
         object.__setattr__(self, "learning", learning)
@@ -284,6 +285,10 @@ class RoutingRule:
         }
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
         return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def rule_supports_learning(rule: RoutingRule) -> bool:
+    return rule.has_jev_fallback and rule.action is not RuleAction.DELETE
 
 
 @dataclass(frozen=True, slots=True)

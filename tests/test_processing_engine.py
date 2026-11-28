@@ -716,3 +716,78 @@ def test_matcher_classification_telemetry_is_reported_without_learning_state(tmp
     assert report.matcher_classifications == 1
     assert report.jev_classifications == 0
     assert report.jev_avoided == 1
+
+
+def test_recipe_background_learning_respects_off_review_and_auto(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    for mode, expected_calls, expected_reviews, expected_new in (
+        (LearningMode.OFF, 0, 0, 0),
+        (LearningMode.REVIEW, 1, 1, 0),
+        (LearningMode.AUTO, 1, 0, 1),
+    ):
+        rules = RuleSet(
+            (
+                RoutingRule(
+                    "spam",
+                    True,
+                    RuleType.RECIPE,
+                    destination="INBOX.Junk",
+                    recipe="spam",
+                    learning=mode,
+                ),
+            )
+        )
+        rules_path = tmp_path / f"rules-{mode.value}.toml"
+        write_routing_rules(rules, rules_path)
+        jev = _FakeLearningJev()
+        state_path = tmp_path / mode.value
+        state_path.mkdir()
+        engine, _ = _learning_engine(monkeypatch, state_path, rules, jev, rules_path)
+
+        report = engine.run(
+            _FakeMailbox((1,), writable=True, destinations=("INBOX.Junk",)),
+            apply=True,
+            sort_direction="oldest",
+        )
+
+        assert jev.calls == expected_calls
+        assert report.learning_calls == expected_calls
+        assert report.review_suggestions == expected_reviews
+        assert report.new_matchers == expected_new
+        if mode is LearningMode.AUTO:
+            learned = load_routing_rules(rules_path).rules[0].matchers
+            assert len(learned) == 1
+            assert learned[0].origin is MatcherOrigin.LEARNED
+
+
+def test_background_learning_skips_header_and_delete_rules(tmp_path, monkeypatch) -> None:
+    header = RoutingRule(
+        "header",
+        True,
+        RuleType.HEADER,
+        action=RuleAction.KEEP,
+        match=RuleMatch(from_address="sender@example.org"),
+    )
+    delete = RoutingRule(
+        "delete",
+        True,
+        RuleType.SEMANTIC,
+        action=RuleAction.DELETE,
+        definition="Disposable notices",
+        learning=LearningMode.REVIEW,
+    )
+
+    for rule in (header, delete):
+        jev = _FakeLearningJev()
+        state_path = tmp_path / rule.id
+        state_path.mkdir()
+        engine, _ = _learning_engine(monkeypatch, state_path, RuleSet((rule,)), jev)
+        report = engine.run(
+            _FakeMailbox((1,), writable=False),
+            apply=False,
+            sort_direction="oldest",
+        )
+        assert jev.calls == 0
+        assert report.learning_calls == 0

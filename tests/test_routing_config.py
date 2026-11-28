@@ -24,6 +24,7 @@ from imapledger.routing_models import (
     RuleMatcher,
     RuleSet,
     RuleType,
+    rule_supports_learning,
 )
 from imapledger.rules import RuleMatch
 
@@ -181,6 +182,47 @@ def load_routing_rules_from_text(text: str) -> RuleSet:
     payload = tomllib.loads(text)
     table = payload["rules"]
     return RuleSet(tuple(_parse_routing_rule(value, index) for index, value in enumerate(table.get("rule", []), 1)))
+
+
+def test_recipe_learning_modes_are_supported_with_conservative_config_defaults() -> None:
+    legacy = load_routing_rules_from_text(
+        '[rules]\nschema = 5\n\n[[rules.rule]]\nid = "spam"\nrecipe = "spam"\naction = "keep"\n'
+    ).rules[0]
+    review = load_routing_rules_from_text(
+        '[rules]\nschema = 5\n\n[[rules.rule]]\nid = "spam"\nrecipe = "spam"\naction = "keep"\nlearning = "review"\n'
+    ).rules[0]
+    auto = load_routing_rules_from_text(
+        '[rules]\nschema = 5\n\n[[rules.rule]]\nid = "spam"\nrecipe = "spam"\naction = "keep"\nlearning = "auto"\n'
+    ).rules[0]
+    newly_created = RoutingRule("spam-new", True, RuleType.RECIPE, action=RuleAction.KEEP, recipe="spam")
+    header = RoutingRule(
+        "header",
+        True,
+        RuleType.HEADER,
+        action=RuleAction.KEEP,
+        match=RuleMatch(subject="header"),
+    )
+
+    assert legacy.learning is LearningMode.OFF
+    assert review.learning is LearningMode.REVIEW
+    assert auto.learning is LearningMode.AUTO
+    assert newly_created.learning is LearningMode.REVIEW
+    assert rule_supports_learning(review)
+    assert not rule_supports_learning(header)
+    with pytest.raises(RoutingModelError, match="JEV fallback"):
+        RoutingRule(
+            "header-review",
+            True,
+            RuleType.HEADER,
+            action=RuleAction.KEEP,
+            match=RuleMatch(subject="header"),
+            learning=LearningMode.REVIEW,
+        )
+    with pytest.raises(RoutingConfigError, match="DELETE rules cannot use automatic"):
+        load_routing_rules_from_text(
+            '[rules]\nschema = 5\n\n[[rules.rule]]\nid = "spam"\nrecipe = "spam"\n'
+            'action = "delete"\nlearning = "auto"\n'
+        )
 
 
 def test_recipe_config_rejects_unsupported_options(tmp_path: Path) -> None:

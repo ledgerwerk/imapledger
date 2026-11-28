@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -9,12 +10,18 @@ from textual.widgets import Button, DataTable, Input, Select, Static, TextArea
 
 from imapledger.application import RuleRunRequest
 from imapledger.application.operation_registry import OPERATION_SPECS, OperationContext
+from imapledger.application.rules import RuleLearningPreview
 from imapledger.config import AuthSource, ImapSettings, Settings
 from imapledger.config_ledger import ConfigToolStatus, ConfigToolSummary, ConfigVersionRecord
 from imapledger.config_snapshot import ConfigSnapshotMeta
+from imapledger.mail_service import MessageDetail
+from imapledger.mailbox import MailboxItem
+from imapledger.message import MailMessage
 from imapledger.progress_store import ProgressRun
 from imapledger.routing_actions import RuleAction
 from imapledger.routing_models import RoutingRule, RuleSet, RuleType
+from imapledger.rule_candidates import build_rule_candidates
+from imapledger.rules import RuleMatch
 from imapledger.tui.app import (
     MailReviewApp,
     ProgressResetConfirmation,
@@ -35,9 +42,11 @@ from imapledger.tui.config_ledger_screens import (
 from imapledger.tui.rule_screens import (
     RoutingRuleCenterScreen,
     RoutingRuleEditorScreen,
+    RuleLearnPreviewScreen,
     RuleLearnTargetScreen,
     RuleRecipeCatalogScreen,
     RuleRemovalConfirmation,
+    learning_rule_label,
 )
 from imapledger.tui.system_screens import (
     ConnectDialog,
@@ -552,5 +561,137 @@ def test_credential_storage_form_is_keyboard_operable() -> None:
         assert result[0].storage == "vault"
         assert result[0].password == "imap-secret"
         assert result[0].passphrase == "vault-secret"
+
+
+def test_l_opens_learning_for_spam_recipe(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        app = MailReviewApp(tmp_path / "config.toml")
+        spam = RoutingRule(
+            "spam",
+            True,
+            RuleType.RECIPE,
+            action=RuleAction.MOVE,
+            destination="INBOX.Junk",
+            recipe="spam",
+            source_folders=("INBOX",),
+        )
+        message = MailMessage(
+            uid=43930,
+            subject="***SPAM*** Firmware Release",
+            sender="Ledger <support@example.org>",
+            recipients=(),
+            date="",
+            body="",
+            from_address="support@example.org",
+        )
+
+        async with app.run_test(size=(110, 36)) as pilot:
+            await pilot.pause()
+            app.routing_rules = RuleSet((spam,))
+            app.routing_rule_service = object()
+            app._detail = MessageDetail("INBOX.Junk", 1, MailboxItem(uid=43930, message=message))
+            await pilot.press("l")
+            await pilot.pause()
+
+            assert isinstance(app.screen, RuleLearnTargetScreen)
+            assert [rule.id for rule in app.screen.rules] == ["spam"]
+
+    asyncio.run(scenario())
+
+
+def test_learn_target_lists_recipes_and_semantic_rules_with_scope_warning() -> None:
+    async def scenario() -> None:
+        app = _ScreenHost()
+        spam = RoutingRule(
+            "spam",
+            True,
+            RuleType.RECIPE,
+            action=RuleAction.MOVE,
+            destination="INBOX.Junk",
+            recipe="spam",
+            source_folders=("INBOX",),
+        )
+        newsletter = RoutingRule(
+            "newsletter",
+            True,
+            RuleType.SEMANTIC,
+            action=RuleAction.KEEP,
+            description="Regular newsletters",
+        )
+        daemon = RoutingRule(
+            "daemon",
+            True,
+            RuleType.HEADER,
+            action=RuleAction.KEEP,
+            match=RuleMatch(subject="daemon"),
+        )
+        screen = RuleLearnTargetScreen("INBOX.Junk", 43930, RuleSet((spam, newsletter, daemon)))
+
+        async with app.run_test(size=(110, 36)) as pilot:
+            app.push_screen(screen)
+            await pilot.pause()
+            assert [rule.id for rule in screen.rules] == ["spam", "newsletter"]
+            assert learning_rule_label(spam) == "spam · recipe · Spam / scam"
+            details = str(screen.query_one("#learn-target-details", Static).render())
+            assert "Target source scope: INBOX" in details
+            assert "outside the target Rule's active source scope" in details
+            assert "It can still be used to teach the Rule." in details
+
+    asyncio.run(scenario())
+
+
+def test_review_learning_preview_has_explicit_save_and_safe_focus() -> None:
+    async def scenario() -> None:
+        app = _ScreenHost()
+        message = MailMessage(
+            uid=43930,
+            subject="Spam",
+            sender="Ledger <support@example.org>",
+            recipients=(),
+            date="",
+            body="",
+            from_address="support@example.org",
+        )
+        candidate = next(item for item in build_rule_candidates(message) if item.id == "from_address_exact")
+        preview = RuleLearningPreview(
+            target_rule_id="spam",
+            base_rules_fingerprint="fingerprint",
+            source_folder="INBOX.Junk",
+            uid=43930,
+            semantic_fit=0.88,
+            selected_candidate=candidate,
+            candidate_confidence=0.89,
+            safe_probability=0.80,
+            proposed_matcher=candidate.match,
+            status="review",
+            target_rule_context={
+                "kind": "recipe",
+                "recipe": "spam",
+                "title": "Spam / scam",
+                "source_folders": ["INBOX"],
+            },
+        )
+        screen = RuleLearnPreviewScreen("INBOX.Junk", 43930, preview)
+
+        async with app.run_test(size=(110, 36)) as pilot:
+            app.push_screen(screen)
+            await pilot.pause()
+            save = screen.query_one("#learn-save", Button)
+            assert not save.disabled
+            assert str(save.label) == "Save reviewed Matcher"
+            assert app.focused is screen.query_one("#learn-close", Button)
+
+            blocked_previews = (
+                replace(preview, status="conflict", conflict_rule_id="earlier"),
+                replace(preview, status="no-safe-candidate", selected_candidate=None, proposed_matcher=None),
+                replace(preview, status="message-does-not-fit-rule", proposed_matcher=None),
+            )
+            for blocked_preview in blocked_previews:
+                await pilot.press("escape")
+                await pilot.pause()
+                blocked_screen = RuleLearnPreviewScreen("INBOX.Junk", 43930, blocked_preview)
+                app.push_screen(blocked_screen)
+                await pilot.pause()
+                assert blocked_screen.query_one("#learn-save", Button).disabled
 
     asyncio.run(scenario())

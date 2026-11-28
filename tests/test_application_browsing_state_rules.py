@@ -8,7 +8,7 @@ from imapledger.application.rules import RuleLearningOperation, RuleMigrationOpe
 from imapledger.message import MailMessage
 from imapledger.routing_actions import RuleAction
 from imapledger.routing_config import RoutingConfigError, write_routing_rules
-from imapledger.routing_models import RoutingRule, RuleType
+from imapledger.routing_models import LearningMode, MatcherOrigin, RoutingRule, RuleType
 from imapledger.routing_models import RuleSet as RoutingRuleSet
 from imapledger.routing_rule_service import RoutingRuleService
 from imapledger.rule_candidates import build_rule_candidates
@@ -205,3 +205,96 @@ def test_spam_id_is_an_ordinary_removable_rule(tmp_path: Path) -> None:
 
     assert result.rules.rules == ()
     assert service.load().rules == ()
+
+
+def test_rule_learning_review_requires_explicit_acceptance(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    message = MailMessage(
+        uid=13,
+        subject="delivery failure",
+        sender="Mailer Daemon <mailer-daemon@example.net>",
+        recipients=(),
+        date="",
+        body="",
+        from_address="mailer-daemon@example.net",
+    )
+    candidate = next(item for item in build_rule_candidates(message) if item.id == "from_address_exact")
+    proposal = ExistingRuleProposal(candidate, 0.88, 0.92, 0.80, "review", "model", "request")
+    monkeypatch.setattr("imapledger.application.rules.learn_existing_rule_proposal", lambda **kwargs: proposal)
+    target = RoutingRule(
+        "delivery-failure",
+        True,
+        RuleType.SEMANTIC,
+        action=RuleAction.MOVE,
+        destination="Archive",
+        description="Delivery failure notices",
+    )
+    path = tmp_path / "rules.toml"
+    write_routing_rules(RoutingRuleSet((target,)), path)
+    service = RoutingRuleService(path)
+    operation = RuleLearningOperation()
+    preview = operation.propose(
+        message,
+        folder="INBOX.Junk",
+        target_rule_id=target.id,
+        existing_rules=service.load(),
+    )
+
+    assert preview.status == "review"
+    with pytest.raises(RoutingConfigError, match="explicit human acceptance"):
+        operation.save(preview, service)
+    result = operation.save(preview, service, accept_review=True)
+    assert result.changed_rule_id == target.id
+    assert service.load().rules[0].match_any == (candidate.match,)
+
+
+def test_spam_recipe_can_be_taught_by_example_outside_its_source_scope(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    message = MailMessage(
+        uid=43930,
+        subject="Firmware release",
+        sender="Ledger <support@example.org>",
+        recipients=(),
+        date="",
+        body="",
+        from_address="support@example.org",
+    )
+    candidate = next(item for item in build_rule_candidates(message) if item.id == "from_address_exact")
+    proposal = ExistingRuleProposal(candidate, 0.96, 0.96, 0.98, "auto")
+    monkeypatch.setattr("imapledger.application.rules.learn_existing_rule_proposal", lambda **kwargs: proposal)
+    spam = RoutingRule(
+        "spam",
+        True,
+        RuleType.RECIPE,
+        action=RuleAction.MOVE,
+        destination="INBOX.Junk",
+        recipe="spam",
+        source_folders=("INBOX",),
+        learning=LearningMode.OFF,
+    )
+    path = tmp_path / "rules.toml"
+    write_routing_rules(RoutingRuleSet((spam,)), path)
+    service = RoutingRuleService(path)
+    operation = RuleLearningOperation()
+
+    preview = operation.propose(
+        message,
+        folder="INBOX.Junk",
+        target_rule_id="spam",
+        existing_rules=service.load(),
+    )
+    assert preview.status == "auto"
+    assert preview.target_rule_context["kind"] == "recipe"
+    assert preview.target_rule_context["recipe"] == "spam"
+    assert preview.target_rule_context["title"] == "Spam / scam"
+
+    result = operation.save(preview, service)
+    saved = service.load().rules[0]
+    assert result.changed_rule_id == "spam"
+    assert saved.source_folders == ("INBOX",)
+    assert saved.matchers[0].origin is MatcherOrigin.LEARNED
+    assert saved.matchers[0].match == candidate.match

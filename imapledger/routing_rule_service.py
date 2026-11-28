@@ -12,7 +12,7 @@ from .routing_config import (
     rules_content_fingerprint,
     write_routing_rules,
 )
-from .routing_models import MatcherOrigin, RoutingRule, RuleMatcher, RuleSet
+from .routing_models import MatcherOrigin, RoutingRule, RuleMatcher, RuleSet, rule_supports_learning
 from .rules import RuleMatch
 
 
@@ -85,9 +85,9 @@ class RoutingRuleService:
                 raise RoutingConfigError(f"matcher condition is already attached to rule {other.id}")
         if matcher.origin is MatcherOrigin.LEARNED:
             if current.action is RuleAction.DELETE:
-                raise RoutingConfigError("DELETE Rules cannot receive automatically learned Matchers")
-            if not current.has_jev_fallback:
-                raise RoutingConfigError("learned Matchers require a Rule with semantic fallback")
+                raise RoutingConfigError("DELETE Rules cannot receive learned Matchers")
+            if not rule_supports_learning(current):
+                raise RoutingConfigError("learned Matchers require a Rule with a JEV fallback")
             if matcher.learned_for != current.classification_fingerprint(rules.default_match_at):
                 raise RoutingConfigError("learned Matcher fingerprint does not match the current Rule definition")
         if source_folder is not None:
@@ -256,13 +256,9 @@ class RoutingRuleService:
             if index is None:
                 raise RoutingConfigError(f"rule not found: {rule_id}")
             rule = updated[index]
-            if (
-                matcher.origin is not MatcherOrigin.LEARNED
-                or not rule.has_jev_fallback
-                or rule.action is RuleAction.DELETE
-            ):
+            if matcher.origin is not MatcherOrigin.LEARNED or not rule_supports_learning(rule):
                 raise RoutingConfigError(
-                    "automatically learned Matchers may only be merged into non-DELETE semantic Rules"
+                    "learned Matchers may only be merged into non-DELETE Rules with a JEV fallback"
                 )
             if matcher.learned_for != rule.classification_fingerprint(rules.default_match_at):
                 raise RoutingConfigError("learned Matcher fingerprint does not match the current Rule definition")

@@ -32,7 +32,7 @@ from .routing_models import (
     RoutingRule,
     RuleMatcher,
     RuleSet,
-    RuleType,
+    rule_supports_learning,
 )
 from .routing_rule_service import RoutingRuleService
 from .rule_candidates import MatcherCandidate, build_rule_candidates
@@ -126,7 +126,7 @@ class _LearningRunState:
         if plan.classification_method is not ClassificationMethod.JEV or plan.winner_rule_id is None:
             return
         target = next((rule for rule in self.enabled_rules if rule.id == plan.winner_rule_id), None)
-        if target is None or target.type is not RuleType.SEMANTIC or target.learning is LearningMode.OFF:
+        if target is None or not rule_supports_learning(target) or target.learning is LearningMode.OFF:
             return
         result = next((item for item in plan.rule_results if item.rule_id == target.id), None)
         confidence = result.confidence if result is not None else None
@@ -328,7 +328,7 @@ class ProcessingEngine:
         eligible_rules = (
             enabled_rules if rule_scope is None else tuple(rule for rule in enabled_rules if rule.id == rule_scope)
         )
-        if not any(rule.type is RuleType.SEMANTIC and rule.learning is not LearningMode.OFF for rule in eligible_rules):
+        if not any(rule_supports_learning(rule) and rule.learning is not LearningMode.OFF for rule in eligible_rules):
             return None
         store = self._learning_store or LearningStore(self._learning_db)
         return _LearningRunState(

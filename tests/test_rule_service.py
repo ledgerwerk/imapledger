@@ -256,7 +256,7 @@ def test_delete_rule_cannot_receive_automatically_learned_matchers(tmp_path: Pat
 
     with pytest.raises(RoutingConfigError, match="DELETE Rules"):
         service.add_matcher(rule.id, matcher, source_folder="INBOX")
-    with pytest.raises(RoutingConfigError, match="automatically learned"):
+    with pytest.raises(RoutingConfigError, match="learned Matchers"):
         service.merge_learned_matchers(
             ((rule.id, matcher),),
             source_folder="INBOX",
