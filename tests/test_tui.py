@@ -174,10 +174,22 @@ def test_recipe_editor_exposes_generic_actions_scope_and_advanced_options() -> N
             assert editor.query_one("#destination-fields", Vertical).display
             action.value = "keep"
             await pilot.pause()
+            editor.query_one("#routing-rule-learning", Select).value = "auto"
             action.value = "delete"
             await pilot.pause()
+            learning = editor.query_one("#routing-rule-learning", Select)
+            learning_warning = editor.query_one("#learning-warning", Static)
             assert not editor.query_one("#destination-fields", Vertical).display
             assert editor.query_one("#delete-warning", Static).display
+            assert learning.value == "off"
+            assert learning.disabled
+            assert learning_warning.display
+            assert "unavailable for DELETE Rules" in str(learning_warning.render())
+            action.value = "move"
+            await pilot.pause()
+            assert not learning.disabled
+            assert learning.value == "review"
+            assert not learning_warning.display
 
     asyncio.run(scenario())
 

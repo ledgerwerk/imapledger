@@ -162,7 +162,7 @@ def test_move_destination_shorthand_is_inferred_and_rendered_explicitly() -> Non
         ('id = "x"\naction = "move"\ndefinition = "x"', "requires a non-empty destination"),
         (
             'id = "x"\naction = "delete"\nlearning = "auto"\ndefinition = "x"',
-            "DELETE rules cannot use automatic Matcher learning",
+            "DELETE rules must have Matcher learning off",
         ),
     ],
 )
@@ -218,11 +218,104 @@ def test_recipe_learning_modes_are_supported_with_conservative_config_defaults()
             match=RuleMatch(subject="header"),
             learning=LearningMode.REVIEW,
         )
-    with pytest.raises(RoutingConfigError, match="DELETE rules cannot use automatic"):
+    with pytest.raises(RoutingConfigError, match="DELETE rules must have Matcher learning off"):
         load_routing_rules_from_text(
             '[rules]\nschema = 5\n\n[[rules.rule]]\nid = "spam"\nrecipe = "spam"\n'
             'action = "delete"\nlearning = "auto"\n'
         )
+
+
+def test_delete_rules_default_learning_off_in_config() -> None:
+    rules = load_routing_rules_from_text(
+        '[rules]\nschema = 5\n\n[[rules.rule]]\nid = "semantic-delete"\n'
+        'definition = "Spam"\naction = "delete"\n'
+        '[[rules.rule]]\nid = "recipe-delete"\nrecipe = "spam"\naction = "delete"\n'
+    )
+
+    assert [rule.learning for rule in rules.rules] == [LearningMode.OFF, LearningMode.OFF]
+
+
+@pytest.mark.parametrize(
+    ("rule_type", "definition", "recipe"),
+    [
+        (RuleType.SEMANTIC, "Spam", None),
+        (RuleType.RECIPE, None, "spam"),
+    ],
+)
+def test_delete_rules_default_learning_off_in_model(
+    rule_type: RuleType,
+    definition: str | None,
+    recipe: str | None,
+) -> None:
+    rule = RoutingRule(
+        "delete-rule",
+        True,
+        rule_type,
+        action=RuleAction.DELETE,
+        definition=definition,
+        recipe=recipe,
+    )
+
+    assert rule.learning is LearningMode.OFF
+    assert not rule_supports_learning(rule)
+
+
+@pytest.mark.parametrize("learning", [LearningMode.REVIEW, LearningMode.AUTO])
+@pytest.mark.parametrize(
+    ("rule_type", "definition", "recipe"),
+    [
+        (RuleType.SEMANTIC, "Spam", None),
+        (RuleType.RECIPE, None, "spam"),
+    ],
+)
+def test_delete_rules_reject_explicit_learning_modes(
+    rule_type: RuleType,
+    definition: str | None,
+    recipe: str | None,
+    learning: LearningMode,
+) -> None:
+    with pytest.raises(RoutingModelError, match="DELETE rules must have Matcher learning off"):
+        RoutingRule(
+            "delete-rule",
+            True,
+            rule_type,
+            action=RuleAction.DELETE,
+            definition=definition,
+            recipe=recipe,
+            learning=learning,
+        )
+
+
+@pytest.mark.parametrize("mode", ["review", "auto"])
+@pytest.mark.parametrize("classifier", ["semantic", "recipe"])
+def test_delete_config_rejects_explicit_learning_modes(mode: str, classifier: str) -> None:
+    classifier_field = 'definition = "Spam"' if classifier == "semantic" else 'recipe = "spam"'
+    text = (
+        '[rules]\nschema = 5\n\n[[rules.rule]]\nid = "delete-rule"\n'
+        f'{classifier_field}\naction = "delete"\nlearning = "{mode}"\n'
+    )
+
+    with pytest.raises(RoutingConfigError, match="DELETE rules must have Matcher learning off"):
+        load_routing_rules_from_text(text)
+
+
+@pytest.mark.parametrize("action", [RuleAction.KEEP, RuleAction.MOVE])
+@pytest.mark.parametrize("learning", [LearningMode.REVIEW, LearningMode.AUTO])
+def test_recipe_learning_modes_remain_valid_for_non_delete_actions(
+    action: RuleAction,
+    learning: LearningMode,
+) -> None:
+    rule = RoutingRule(
+        "spam-rule",
+        True,
+        RuleType.RECIPE,
+        action=action,
+        destination="INBOX.Junk" if action is RuleAction.MOVE else None,
+        recipe="spam",
+        learning=learning,
+    )
+
+    assert rule.learning is learning
 
 
 def test_recipe_config_rejects_unsupported_options(tmp_path: Path) -> None:
@@ -273,7 +366,7 @@ def test_matcher_ids_conditions_and_learned_staleness_are_enforced() -> None:
     assert not learned.is_stale(rule)
     changed = replace(rule, definition="Editorial newsletters only", description="Editorial newsletters only")
     assert learned.is_stale(changed)
-    delete_rule = replace(rule, action=RuleAction.DELETE, destination=None, learning=LearningMode.REVIEW)
+    delete_rule = replace(rule, action=RuleAction.DELETE, destination=None, learning=LearningMode.OFF)
     assert learned.is_stale(delete_rule)
     manual = RuleMatcher("manual-news", True, MatcherOrigin.MANUAL, learned.match)
     assert not manual.is_stale(changed)
@@ -325,7 +418,7 @@ def test_fingerprint_tracks_rule_behavior_and_shared_evidence() -> None:
                     RuleType.RECIPE,
                     action=RuleAction.KEEP,
                     recipe="spam",
-                    options={"threshold": 0.8},
+                    options={"legitimate_veto_at": 0.8},
                 ),
             )
         )

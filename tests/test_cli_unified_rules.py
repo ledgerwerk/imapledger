@@ -461,6 +461,7 @@ def test_rule_learn_accepts_spam_recipe_and_explicitly_saves_review(
         selected_candidate=candidate,
         candidate_confidence=0.89,
         safe_probability=0.80,
+        exclusive_probability=0.75,
         proposed_matcher=candidate.match,
         status="review",
     )
@@ -499,6 +500,7 @@ def test_rule_learn_accepts_spam_recipe_and_explicitly_saves_review(
     assert "classifier: recipe/spam (Spam / scam)" in inspected.output
     assert "target scope: INBOX" in inspected.output
     assert "outside the target Rule's active source scope" in inspected.output
+    assert "Competing-Rule exclusivity: 0.75" in inspected.output
     assert "Preview only. No Matcher was saved." in inspected.output
     assert FakeOperation.save_acceptances == []
 

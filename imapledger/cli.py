@@ -1105,6 +1105,8 @@ def rule_learn(
         console.print(f"Candidate confidence: {proposal.candidate_confidence:.2f}", markup=False)
     if proposal.safe_probability is not None:
         console.print(f"Generalization safety: {proposal.safe_probability:.2f}", markup=False)
+    if proposal.exclusive_probability is not None:
+        console.print(f"Competing-Rule exclusivity: {proposal.exclusive_probability:.2f}", markup=False)
     if proposal.proposed_matcher is not None:
         console.print(f"Proposed matcher: {describe_match(proposal.proposed_matcher)}", markup=False)
     console.print(f"Proposal status: {proposal.status}", markup=False)

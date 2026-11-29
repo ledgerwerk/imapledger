@@ -32,6 +32,7 @@ from .routing_models import (
     RoutingRule,
     RuleMatcher,
     RuleSet,
+    competing_learning_rules,
     rule_supports_learning,
 )
 from .routing_rule_service import RoutingRuleService
@@ -180,7 +181,7 @@ class _LearningRunState:
                     jev,
                     message=message,
                     target_rule=target,
-                    competing_rules=self.enabled_rules,
+                    competing_rules=competing_learning_rules(target, self.rules),
                     candidates=tuple(candidates),
                     semantic_confidence=confidence,
                     policy=self.rules.learning_policy,

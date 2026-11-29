@@ -240,7 +240,7 @@ def test_delete_rule_cannot_receive_automatically_learned_matchers(tmp_path: Pat
         RuleType.SEMANTIC,
         action=RuleAction.DELETE,
         definition="Disposable automated notices",
-        learning=LearningMode.REVIEW,
+        learning=LearningMode.OFF,
     )
     rules = RuleSet((rule,))
     path = tmp_path / "rules.toml"

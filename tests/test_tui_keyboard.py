@@ -29,6 +29,7 @@ from imapledger.tui.app import (
     RuleRunApplyConfirmation,
     RuleRunDialog,
     RuleRunJobScreen,
+    _safe_learning_error,
 )
 from imapledger.tui.command_center import CommandCenterScreen
 from imapledger.tui.config_ledger_screens import (
@@ -61,6 +62,11 @@ from imapledger.tui.system_screens import (
 class _ScreenHost(App[None]):
     def compose(self) -> ComposeResult:
         yield Static("test host")
+
+
+def test_safe_learning_error_shows_domain_messages_but_hides_unexpected_details() -> None:
+    assert _safe_learning_error(ValueError("unknown rule recipe: spam-v3")) == "unknown rule recipe: spam-v3"
+    assert _safe_learning_error(RuntimeError("private model payload")) == "RuntimeError"
 
 
 def test_rule_run_sort_is_a_keyboard_select_and_updates_request_and_preview() -> None:
@@ -662,6 +668,7 @@ def test_review_learning_preview_has_explicit_save_and_safe_focus() -> None:
             selected_candidate=candidate,
             candidate_confidence=0.89,
             safe_probability=0.80,
+            exclusive_probability=0.75,
             proposed_matcher=candidate.match,
             status="review",
             target_rule_context={
@@ -679,6 +686,8 @@ def test_review_learning_preview_has_explicit_save_and_safe_focus() -> None:
             save = screen.query_one("#learn-save", Button)
             assert not save.disabled
             assert str(save.label) == "Save reviewed Matcher"
+            preview_text = str(screen.query_one("#learn-preview-text", Static).render())
+            assert "Competing-Rule exclusivity: 0.75" in preview_text
             assert app.focused is screen.query_one("#learn-close", Button)
 
             blocked_previews = (

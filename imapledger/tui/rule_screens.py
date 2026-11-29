@@ -448,6 +448,7 @@ class RoutingRuleEditorScreen(KeyboardModalScreen[RoutingRule | None]):
         self.rules = rules
         self.existing_id = existing_id
         self.rules_path = rules_path
+        self._learning_forced_off = False
         self.runtime_recipes = tuple(spec for spec in list_recipes() if spec.runtime_recipe is not None)
 
     def compose(self) -> ComposeResult:
@@ -544,6 +545,11 @@ class RoutingRuleEditorScreen(KeyboardModalScreen[RoutingRule | None]):
                     id="delete-warning",
                     markup=False,
                 )
+                yield Static(
+                    "Matcher learning is unavailable for DELETE Rules.",
+                    id="learning-warning",
+                    markup=False,
+                )
                 yield Static("", id="routing-rule-error", markup=False)
             with Horizontal():
                 yield Button("Preview TOML", id="preview-toml")
@@ -579,10 +585,20 @@ class RoutingRuleEditorScreen(KeyboardModalScreen[RoutingRule | None]):
         learning_select.display = rule_type is not RuleType.HEADER
         if rule_type is RuleType.HEADER:
             learning_select.value = LearningMode.OFF.value
-        elif action is RuleAction.DELETE and learning_select.value == LearningMode.AUTO.value:
-            learning_select.value = LearningMode.REVIEW.value
+            learning_select.disabled = True
+            self._learning_forced_off = True
+        elif action is RuleAction.DELETE:
+            learning_select.value = LearningMode.OFF.value
+            learning_select.disabled = True
+            self._learning_forced_off = True
+        else:
+            learning_select.disabled = False
+            if self._learning_forced_off:
+                learning_select.value = LearningMode.REVIEW.value
+                self._learning_forced_off = False
         self.query_one("#destination-fields", Vertical).display = action is RuleAction.MOVE
         self.query_one("#delete-warning", Static).display = action is RuleAction.DELETE
+        self.query_one("#learning-warning", Static).display = action is RuleAction.DELETE
         advanced = self.query_one("#recipe-advanced", Checkbox).value
         recipe_id = self.query_one("#routing-rule-recipe", Select).value
         for spec in self.runtime_recipes:
@@ -848,6 +864,8 @@ class RuleLearnPreviewScreen(KeyboardModalScreen[bool]):
             lines.append(f"Candidate confidence: {preview.candidate_confidence:.2f}")
         if preview.safe_probability is not None:
             lines.append(f"Generalization safety: {preview.safe_probability:.2f}")
+        if preview.exclusive_probability is not None:
+            lines.append(f"Competing-Rule exclusivity: {preview.exclusive_probability:.2f}")
         if preview.conflict_rule_id is not None:
             lines.append(
                 f"This Matcher is already owned by higher-priority Rule "
@@ -862,7 +880,7 @@ class RuleLearnPreviewScreen(KeyboardModalScreen[bool]):
             lines.append("No Matcher can be saved from this proposal.")
         button_label = "Save reviewed Matcher" if preview.status == "review" else "Save Matcher"
         with Vertical(id="learn-preview-box"):
-            yield Static("\n".join(lines), markup=False)
+            yield Static("\n".join(lines), id="learn-preview-text", markup=False)
             with Horizontal(id="learn-preview-buttons"):
                 yield Button(button_label, id="learn-save", disabled=not saveable, variant="primary")
                 yield Button("Close", id="learn-close")

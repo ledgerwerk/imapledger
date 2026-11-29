@@ -17,7 +17,7 @@ from ..routing_config import (
     rules_content_fingerprint,
     write_routing_rules,
 )
-from ..routing_models import MatcherOrigin, RuleMatcher, rule_supports_learning
+from ..routing_models import MatcherOrigin, RuleMatcher, competing_learning_rules, rule_supports_learning
 from ..routing_models import RuleSet as RoutingRuleSet
 from ..routing_rule_service import RoutingRuleMutationResult, RoutingRuleService
 from ..rule_candidates import RuleCandidate, build_rule_candidates
@@ -76,6 +76,7 @@ class RuleLearningPreview:
     target_rule_context: dict[str, object] | None = None
     model: str | None = None
     request_id: str | None = None
+    exclusive_probability: float | None = None
 
 
 class RuleLearningOperation:
@@ -105,8 +106,10 @@ class RuleLearningOperation:
         proposal = learn_existing_rule_proposal(
             message=message,
             target_rule=target,
+            competing_rules=competing_learning_rules(target, existing_rules),
             candidates=candidates,
             match_threshold=target.match_at if target.match_at is not None else existing_rules.default_match_at,
+            policy=existing_rules.learning_policy,
             jev_factory=jev_factory,
         )
         status = proposal.status
@@ -130,6 +133,7 @@ class RuleLearningOperation:
             selected_candidate=proposal.candidate,
             candidate_confidence=proposal.candidate_confidence,
             safe_probability=proposal.safe_probability,
+            exclusive_probability=proposal.exclusive_probability,
             proposed_matcher=proposal.candidate.match if proposal.candidate is not None else None,
             status=status,
             conflict_rule_id=conflict_rule_id,

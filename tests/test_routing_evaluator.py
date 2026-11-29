@@ -410,6 +410,36 @@ def test_learned_spam_matcher_is_scoped_and_skips_jev(monkeypatch: pytest.Monkey
     assert out_of_scope.winner_rule_id is None
 
 
+def test_recipe_revision_stales_learned_matcher_and_falls_back_to_jev(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dataclasses import replace
+
+    from imapledger.rule_recipes.spam import SPAM_RECIPE_SPEC, SpamRecipe
+
+    base = _spam_rule()
+    matcher = RuleMatcher(
+        "learned-sender",
+        True,
+        MatcherOrigin.LEARNED,
+        RuleMatch(from_address="sender@example.org"),
+        learned_for=base.classification_fingerprint(),
+    )
+    rule = replace(base, matchers=(matcher,))
+    monkeypatch.setattr(SpamRecipe, "spec", replace(SPAM_RECIPE_SPEC, revision="spam-v3"))
+    assert matcher.is_stale(rule)
+    assert rule.enabled_matchers() == ()
+
+    fake = FakeJev({_recipe_key("spam", "phishing_or_scam"): 0.99})
+    _install_jev(monkeypatch, fake)
+    with SemanticRoutingEvaluator() as evaluator:
+        plan = evaluator.plan("INBOX.Archive", _message(), RuleSet((rule,)))
+
+    assert len(fake.calls) == 1
+    assert plan.winner_rule_id == "spam"
+    assert plan.classification_method is ClassificationMethod.JEV
+
+
 def test_recipe_model_exception_produces_error_and_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     _install_jev(monkeypatch, FakeJev({}, failure=RuntimeError("offline")))
 

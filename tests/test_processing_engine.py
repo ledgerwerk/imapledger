@@ -105,6 +105,7 @@ class _FakeLearningJev:
     def __init__(self, selected: str = "from_address_exact") -> None:
         self.selected = selected
         self.calls = 0
+        self.states: list[dict[str, object]] = []
 
     def __enter__(self) -> _FakeLearningJev:
         return self
@@ -114,6 +115,7 @@ class _FakeLearningJev:
 
     def evaluate(self, decision: object, *, state: dict[str, object]) -> BundleResult:
         self.calls += 1
+        self.states.append(state)
         assert isinstance(decision, BundleDecision)
         choice = decision.questions["candidate"]
         assert isinstance(choice, ChoiceDecision)
@@ -776,7 +778,7 @@ def test_background_learning_skips_header_and_delete_rules(tmp_path, monkeypatch
         RuleType.SEMANTIC,
         action=RuleAction.DELETE,
         definition="Disposable notices",
-        learning=LearningMode.REVIEW,
+        learning=LearningMode.OFF,
     )
 
     for rule in (header, delete):
@@ -791,3 +793,39 @@ def test_background_learning_skips_header_and_delete_rules(tmp_path, monkeypatch
         )
         assert jev.calls == 0
         assert report.learning_calls == 0
+
+
+def test_background_learning_uses_future_scope_competitors(tmp_path, monkeypatch) -> None:
+    spam = RoutingRule(
+        "spam",
+        True,
+        RuleType.RECIPE,
+        action=RuleAction.MOVE,
+        destination="INBOX.Junk",
+        recipe="spam",
+        learning=LearningMode.AUTO,
+    )
+    finance = RoutingRule(
+        "finance",
+        True,
+        RuleType.SEMANTIC,
+        action=RuleAction.KEEP,
+        definition="Finance messages",
+        source_folders=("INBOX.Finance",),
+    )
+    rules = RuleSet((spam, finance))
+    rules_path = tmp_path / "rules.toml"
+    write_routing_rules(rules, rules_path)
+    jev = _FakeLearningJev()
+    state_path = tmp_path / "engine"
+    state_path.mkdir()
+    engine, _ = _learning_engine(monkeypatch, state_path, rules, jev, rules_path)
+
+    engine.run(
+        _FakeMailbox((1,), writable=False),
+        apply=False,
+        sort_direction="oldest",
+    )
+
+    assert jev.calls == 1
+    assert [rule["id"] for rule in jev.states[0]["competing_rules"]] == ["finance"]

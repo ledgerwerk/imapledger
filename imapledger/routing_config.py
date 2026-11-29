@@ -22,6 +22,7 @@ from .routing_models import (
     RuleMatcher,
     RuleSet,
     RuleType,
+    rule_classifier_identity,
 )
 from .rules import RuleError, RuleMatch, load_rules
 
@@ -209,7 +210,13 @@ def _parse_routing_rule(
             get_runtime_recipe(recipe or "").validate_options(options)
         except (TypeError, ValueError) as exc:
             raise RoutingConfigError(f"invalid options for recipe {recipe!r}: {exc}") from exc
-    learning_default = default_learning_mode if rule_type is RuleType.SEMANTIC else LearningMode.OFF
+    learning_default = (
+        LearningMode.OFF
+        if action is RuleAction.DELETE
+        else default_learning_mode
+        if rule_type is RuleType.SEMANTIC
+        else LearningMode.OFF
+    )
     learning = value.get("learning", learning_default)
     try:
         return RoutingRule(
@@ -410,22 +417,12 @@ def _rule_fingerprint_data(
     default_match_at: float = 0.90,
     effective: bool = False,
 ) -> dict[str, object]:
-    revision = None
-    if rule.type is RuleType.RECIPE:
-        from .rule_recipes import get_runtime_recipe
-
-        revision = get_runtime_recipe(rule.recipe or "").spec.revision
     matchers = rule.enabled_matchers(default_match_at) if effective else rule.matchers
     return {
         "id": rule.id,
-        "type": rule.type.value,
-        "recipe": rule.recipe,
-        "recipe_revision": revision,
-        "options": dict(rule.options),
+        "classifier": rule_classifier_identity(rule, default_match_at=default_match_at),
         "action": rule.action.value,
         "destination": rule.destination,
-        "definition": rule.definition,
-        "match_at": rule.match_at,
         "learning": rule.learning.value,
         "source_folders": list(rule.source_folders),
         "matchers": [

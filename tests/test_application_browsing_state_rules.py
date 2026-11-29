@@ -3,12 +3,14 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from pyjev.decisions import BundleDecision, ChoiceDecision
+from pyjev.results import BundleResult, ChoiceResult, NoulResult
 
 from imapledger.application.rules import RuleLearningOperation, RuleMigrationOperation
 from imapledger.message import MailMessage
 from imapledger.routing_actions import RuleAction
 from imapledger.routing_config import RoutingConfigError, write_routing_rules
-from imapledger.routing_models import LearningMode, MatcherOrigin, RoutingRule, RuleType
+from imapledger.routing_models import LearningMode, LearningPolicy, MatcherOrigin, RoutingRule, RuleType
 from imapledger.routing_models import RuleSet as RoutingRuleSet
 from imapledger.routing_rule_service import RoutingRuleService
 from imapledger.rule_candidates import build_rule_candidates
@@ -298,3 +300,81 @@ def test_spam_recipe_can_be_taught_by_example_outside_its_source_scope(
     assert saved.source_folders == ("INBOX",)
     assert saved.matchers[0].origin is MatcherOrigin.LEARNED
     assert saved.matchers[0].match == candidate.match
+
+
+def test_manual_learning_checks_competitors_in_target_future_scope(tmp_path: Path) -> None:
+    message = MailMessage(
+        uid=43931,
+        subject="Firmware release",
+        sender="Ledger <support@example.org>",
+        recipients=(),
+        date="",
+        body="",
+        from_address="support@example.org",
+    )
+    spam = RoutingRule(
+        "spam",
+        True,
+        RuleType.RECIPE,
+        action=RuleAction.MOVE,
+        destination="INBOX.Junk",
+        recipe="spam",
+        learning=LearningMode.OFF,
+    )
+    finance = RoutingRule(
+        "finance",
+        True,
+        RuleType.SEMANTIC,
+        action=RuleAction.KEEP,
+        definition="Finance messages",
+        source_folders=("INBOX.Finance",),
+    )
+    rules = RoutingRuleSet(
+        (spam, finance),
+        learning_policy=LearningPolicy(min_exclusive_probability=0.95),
+    )
+
+    class FakeJev:
+        def __init__(self) -> None:
+            self.state: dict[str, object] | None = None
+
+        def __enter__(self) -> FakeJev:
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+        def evaluate(self, decision: BundleDecision, *, state: dict[str, object]) -> BundleResult:
+            self.state = state
+            choice = decision.questions["candidate"]
+            assert isinstance(choice, ChoiceDecision)
+            probabilities = {option: 0.0 for option in choice.options}
+            probabilities["from_address_exact"] = 0.99
+            answers = {
+                "semantic_fit": NoulResult(value=0.99, model="fit", usage={}, raw={}),
+                "candidate": ChoiceResult(
+                    value="from_address_exact",
+                    confidence=0.99,
+                    probabilities=probabilities,
+                    model="candidate",
+                    usage={},
+                    raw={},
+                ),
+                "safe_to_generalize": NoulResult(value=0.99, model="safety", usage={}, raw={}),
+                "exclusive_to_target": NoulResult(value=0.50, model="exclusive", usage={}, raw={}),
+            }
+            return BundleResult(answers, model="bundle", usage={}, raw={}, request_id="request")
+
+    jev = FakeJev()
+    preview = RuleLearningOperation().propose(
+        message,
+        folder="INBOX.Junk",
+        target_rule_id="spam",
+        existing_rules=rules,
+        jev_factory=lambda: jev,
+    )
+
+    assert preview.status == "review"
+    assert preview.exclusive_probability == 0.50
+    assert jev.state is not None
+    assert [rule["id"] for rule in jev.state["competing_rules"]] == ["finance"]

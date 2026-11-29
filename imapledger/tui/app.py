@@ -70,12 +70,12 @@ from ..progress_store import MessageResult, ProgressRun, SortDirection, account_
 from ..remote_images import RemoteImageLoader
 from ..routing_action_service import RoutingActionReceipt
 from ..routing_actions import RuleAction
-from ..routing_config import RULE_SCHEMA, routing_rules_path_for_config
+from ..routing_config import RULE_SCHEMA, RoutingConfigError, routing_rules_path_for_config
 from ..routing_models import RoutingAction, RoutingPlan, RoutingRule, RuleMatcher, rule_supports_learning
 from ..routing_models import RuleSet as RoutingRuleSet
 from ..routing_rule_service import RoutingRuleService
 from ..rule_recipes import get_recipe, materialize_recipe
-from ..rules import describe_match
+from ..rules import RuleError, describe_match
 from .command_center import CommandCenterScreen
 from .config_ledger_screens import (
     ConfigLedgerScreen,
@@ -144,6 +144,12 @@ def _image_guidance(recommendation: ImageRecommendation) -> str:
 def _format_action(action: Any) -> str:
     label = action.action.value.upper()
     return f"{label} -> {action.destination}" if action.destination else label
+
+
+def _safe_learning_error(exc: Exception) -> str:
+    if isinstance(exc, (RoutingConfigError, RuleError, ValueError)):
+        return str(exc)
+    return type(exc).__name__
 
 
 class FolderListItem(ListItem):
@@ -2217,7 +2223,7 @@ class MailReviewApp(App[None]):
                 lambda save: self._save_learned_rule(preview) if save else None,
             )
         except Exception as exc:
-            self._set_status(f"Rule learning failed: {type(exc).__name__}.")
+            self._set_status(f"Rule learning failed: {_safe_learning_error(exc)}")
 
     def _save_learned_rule(self, preview: RuleLearningPreview) -> None:
         if self.routing_rule_service is None:
@@ -2258,7 +2264,7 @@ class MailReviewApp(App[None]):
             self._set_status(message)
             self._open_routing_rules()
         except Exception as exc:
-            self._set_status(f"Matcher save failed: {type(exc).__name__}.")
+            self._set_status(f"Matcher save failed: {_safe_learning_error(exc)}")
 
     def action_rules(self) -> None:
         if self.routing_rule_service is not None:
@@ -2540,7 +2546,7 @@ class MailReviewApp(App[None]):
                 )
             await self._matcher_mutation_finished(rule_id, result.rules, result.detail)
         except Exception as exc:
-            self._set_status(f"Matcher save failed: {type(exc).__name__}.")
+            self._set_status(f"Matcher save failed: {_safe_learning_error(exc)}")
 
     def _matcher_removal_selected(self, rule_id: str, matcher_id: str, choice) -> None:
         if not choice or not choice[0]:

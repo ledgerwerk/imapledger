@@ -30,11 +30,13 @@ class FakeJev:
         confidence: float = 0.96,
         safe: float = 0.98,
         semantic_fit: float = 0.96,
+        exclusive: float = 0.99,
     ) -> None:
         self.selected = selected
         self.confidence = confidence
         self.safe = safe
         self.semantic_fit = semantic_fit
+        self.exclusive = exclusive
         self.calls: list[tuple[object, dict[str, object]]] = []
 
     def __enter__(self) -> FakeJev:
@@ -74,6 +76,13 @@ class FakeJev:
                 usage={},
                 raw={},
                 request_id="safety-request",
+            ),
+            "exclusive_to_target": NoulResult(
+                value=self.exclusive,
+                model="exclusive-model",
+                usage={},
+                raw={},
+                request_id="exclusive-request",
             ),
         }
         return BundleResult(answers, model="bundle-model", usage={}, raw={}, request_id="request-test")
@@ -377,8 +386,10 @@ def test_existing_rule_learning_requires_semantic_fit_and_uses_only_supplied_mat
     proposal = learn_existing_rule_proposal(
         message=message,
         target_rule=target,
+        competing_rules=(),
         candidates=candidates,
         match_threshold=0.90,
+        policy=LearningPolicy(),
         jev_factory=lambda: jev,
     )
 
@@ -407,8 +418,10 @@ def test_existing_rule_learning_rejects_an_example_below_semantic_threshold() ->
     proposal = learn_existing_rule_proposal(
         message=_message(),
         target_rule=target,
+        competing_rules=(),
         candidates=candidates,
         match_threshold=0.90,
+        policy=LearningPolicy(),
         jev_factory=lambda: FakeJev("from_address_exact", semantic_fit=0.89),
     )
 
@@ -514,35 +527,18 @@ def test_matcher_learning_thresholds_and_broad_candidates_require_review(
     assert proposal.status == "review"
 
 
-@pytest.mark.parametrize(
-    ("action", "learning"),
-    [(RuleAction.MOVE, LearningMode.REVIEW), (RuleAction.DELETE, LearningMode.REVIEW)],
-)
-def test_review_and_delete_rules_never_auto_learn(action: RuleAction, learning: LearningMode) -> None:
+def test_review_rule_proposal_requires_human_acceptance() -> None:
     target = RoutingRule(
         "delivery-failure",
         True,
         RuleType.SEMANTIC,
-        action=action,
-        destination="INBOX.Trash" if action is RuleAction.MOVE else None,
+        action=RuleAction.MOVE,
+        destination="INBOX.Trash",
         definition="Delivery failure notices",
-        learning=learning,
+        learning=LearningMode.REVIEW,
     )
     candidates = build_rule_candidates(_message())
     jev = FakeMatcherJev("from_address_exact")
-    if action is RuleAction.DELETE:
-        with pytest.raises(RuleError, match="non-DELETE action"):
-            learn_matcher_proposal(
-                jev,
-                message=_message(),
-                target_rule=target,
-                competing_rules=(),
-                candidates=candidates,
-                semantic_confidence=0.99,
-                policy=LearningPolicy(),
-            )
-        assert jev.calls == []
-        return
 
     proposal = learn_matcher_proposal(
         jev,
@@ -593,6 +589,8 @@ def test_matcher_learning_none_candidate_and_empty_candidates_do_not_mutate() ->
 
 
 def test_recipe_rule_learning_context_uses_recipe_metadata() -> None:
+    from imapledger.rule_recipes.catalog import get_runtime_recipe
+
     target = RoutingRule(
         "spam",
         True,
@@ -609,8 +607,10 @@ def test_recipe_rule_learning_context_uses_recipe_metadata() -> None:
     proposal = learn_existing_rule_proposal(
         message=_message(from_address="support@example.org"),
         target_rule=target,
+        competing_rules=(),
         candidates=candidates,
         match_threshold=0.90,
+        policy=LearningPolicy(),
         jev_factory=lambda: jev,
     )
 
@@ -621,6 +621,69 @@ def test_recipe_rule_learning_context_uses_recipe_metadata() -> None:
     assert context["recipe"] == "spam"
     assert context["title"] == "Spam / scam"
     assert context["revision"] == "spam-v2"
-    assert context["options"] == {"legitimate_veto_at": 0.80}
+    assert context["classifier"]["revision"] == context["revision"]
+    effective_options = dict(get_runtime_recipe("spam").validate_options(target.options))
+    assert context["options"] == effective_options
     assert context["source_folders"] == ["INBOX"]
     assert context["classifier"]["type"] == "recipe"
+    assert context["classifier"]["options"] == context["options"]
+
+
+@pytest.mark.parametrize(("exclusive", "expected_status"), [(0.92, "auto"), (0.89, "review")])
+def test_manual_and_background_learning_share_configured_thresholds(
+    exclusive: float,
+    expected_status: str,
+) -> None:
+    target = RoutingRule(
+        "delivery-failure",
+        True,
+        RuleType.SEMANTIC,
+        action=RuleAction.MOVE,
+        destination="INBOX.Trash",
+        definition="Delivery failure notices",
+        learning=LearningMode.AUTO,
+    )
+    competitor = RoutingRule(
+        "finance",
+        True,
+        RuleType.SEMANTIC,
+        action=RuleAction.KEEP,
+        definition="Finance messages",
+        source_folders=("INBOX.Finance",),
+    )
+    candidates = build_rule_candidates(_message())
+    policy = LearningPolicy(
+        min_semantic_confidence=0.90,
+        min_candidate_confidence=0.90,
+        min_safe_probability=0.90,
+        min_exclusive_probability=0.90,
+    )
+    manual_jev = FakeJev(
+        "from_address_exact",
+        confidence=0.92,
+        safe=0.92,
+        semantic_fit=0.92,
+        exclusive=exclusive,
+    )
+    manual = learn_existing_rule_proposal(
+        message=_message(),
+        target_rule=target,
+        competing_rules=(competitor,),
+        candidates=candidates,
+        match_threshold=0.90,
+        policy=policy,
+        jev_factory=lambda: manual_jev,
+    )
+    background = learn_matcher_proposal(
+        FakeMatcherJev("from_address_exact", confidence=0.92, safe=0.92, exclusive=exclusive),
+        message=_message(),
+        target_rule=target,
+        competing_rules=(competitor,),
+        candidates=candidates,
+        semantic_confidence=0.92,
+        policy=policy,
+    )
+
+    assert manual.status == background.status == expected_status
+    assert manual.exclusive_probability == exclusive
+    assert manual_jev.calls[0][1]["competing_rules"][0]["id"] == "finance"

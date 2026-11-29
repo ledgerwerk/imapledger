@@ -229,7 +229,8 @@ class RoutingRule:
         object.__setattr__(self, "match", matchers[0].match if len(matchers) == 1 else None)
         if definition is None and rule_type is not RuleType.RECIPE and not matchers:
             raise RoutingModelError("rule without a definition requires at least one Matcher")
-        supports_learning = definition is not None or rule_type is RuleType.RECIPE
+        supports_classifier = definition is not None or rule_type is RuleType.RECIPE
+        supports_learning = supports_classifier and action is not RuleAction.DELETE
         learning = self.learning
         if learning is None:
             learning = LearningMode.REVIEW if supports_learning else LearningMode.OFF
@@ -238,9 +239,9 @@ class RoutingRule:
         except (TypeError, ValueError) as exc:
             raise RoutingModelError("rule learning must be off, review, or auto") from exc
         if not supports_learning and learning is not LearningMode.OFF:
+            if action is RuleAction.DELETE:
+                raise RoutingModelError("DELETE rules must have Matcher learning off")
             raise RoutingModelError("rules without a JEV fallback must have learning off")
-        if action is RuleAction.DELETE and learning is LearningMode.AUTO:
-            raise RoutingModelError("DELETE rules cannot use automatic Matcher learning")
         object.__setattr__(self, "learning", learning)
         if rule_type is RuleType.RECIPE:
             if not isinstance(self.recipe, str) or RULE_ID_PATTERN.fullmatch(self.recipe) is None:
@@ -276,19 +277,51 @@ class RoutingRule:
         )
 
     def classification_fingerprint(self, default_match_at: float = 0.90) -> str:
-        payload = {
-            "definition": self.definition,
-            "threshold": self.match_at if self.match_at is not None else default_match_at,
-            "classifier": self.type.value,
-            "recipe": self.recipe,
-            "options": dict(self.options),
-        }
+        payload = rule_classifier_identity(self, default_match_at=default_match_at)
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
         return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def rule_classifier_identity(
+    rule: RoutingRule,
+    *,
+    default_match_at: float = 0.90,
+) -> dict[str, object]:
+    if rule.type is RuleType.SEMANTIC:
+        return {
+            "type": "semantic",
+            "definition": rule.definition,
+            "match_at": rule.match_at if rule.match_at is not None else default_match_at,
+        }
+    if rule.type is RuleType.RECIPE:
+        from .rule_recipes.catalog import get_runtime_recipe
+
+        runtime = get_runtime_recipe(rule.recipe or "")
+        return {
+            "type": "recipe",
+            "recipe": rule.recipe,
+            "revision": runtime.spec.revision,
+            "options": dict(runtime.validate_options(rule.options)),
+        }
+    return {"type": "header"}
+
+
 def rule_supports_learning(rule: RoutingRule) -> bool:
     return rule.has_jev_fallback and rule.action is not RuleAction.DELETE
+
+
+def rule_scopes_overlap(a: RoutingRule, b: RoutingRule) -> bool:
+    if not a.source_folders or not b.source_folders:
+        return True
+    return bool(set(a.source_folders) & set(b.source_folders))
+
+
+def competing_learning_rules(target: RoutingRule, rules: RuleSet) -> tuple[RoutingRule, ...]:
+    return tuple(
+        rule
+        for rule in rules.rules
+        if rule.id != target.id and rule.enabled and rule.has_jev_fallback and rule_scopes_overlap(target, rule)
+    )
 
 
 @dataclass(frozen=True, slots=True)

@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, cast
 
 from .config import ActionKind, MessageAction
 from .message import MailMessage
@@ -15,6 +15,7 @@ from .routing_models import (
     RoutingRule,
     RuleMatcher,
     RuleType,
+    rule_classifier_identity,
     rule_supports_learning,
 )
 from .rule_candidates import RuleCandidate
@@ -64,26 +65,22 @@ class RuleLearningContext:
 
 
 def build_rule_learning_context(rule: RoutingRule) -> RuleLearningContext:
+    classifier = rule_classifier_identity(rule)
     if rule.type is RuleType.RECIPE:
-        from .rule_recipes.catalog import get_recipe
+        from .rule_recipes.catalog import get_runtime_recipe
 
-        spec = get_recipe(rule.recipe or "")
-        options = dict(rule.options)
+        runtime = get_runtime_recipe(rule.recipe or "")
+        options = cast(dict[str, object], classifier["options"])
         return RuleLearningContext(
             rule_id=rule.id,
             kind="recipe",
-            title=spec.title,
-            description=spec.description,
-            classifier={
-                "type": "recipe",
-                "recipe": rule.recipe,
-                "revision": spec.revision,
-                "options": options,
-            },
+            title=runtime.spec.title,
+            description=runtime.spec.description,
+            classifier=classifier,
             source_folders=rule.source_folders,
             recipe=rule.recipe,
-            summary=spec.summary,
-            revision=spec.revision,
+            summary=runtime.spec.summary,
+            revision=runtime.spec.revision,
             options=options,
         )
     if rule.type is RuleType.SEMANTIC:
@@ -92,7 +89,7 @@ def build_rule_learning_context(rule: RoutingRule) -> RuleLearningContext:
             kind="semantic",
             title=rule.id,
             description=rule.definition or "",
-            classifier={"type": "semantic", "match_at": rule.match_at},
+            classifier=classifier,
             source_folders=rule.source_folders,
         )
     raise RuleError("learning requires a Rule with a JEV fallback")
@@ -134,6 +131,7 @@ class ExistingRuleProposal:
     status: Literal["auto", "review", "no-safe-candidate", "message-does-not-fit-rule"]
     model: str | None = None
     request_id: str | None = None
+    exclusive_probability: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -367,8 +365,10 @@ def learn_existing_rule_proposal(
     *,
     message: MailMessage,
     target_rule: RoutingRule,
+    competing_rules: tuple[RoutingRule, ...],
     candidates: tuple[RuleCandidate, ...],
     match_threshold: float,
+    policy: LearningPolicy,
     jev_factory: Callable[[], Any] | None = None,
 ) -> ExistingRuleProposal:
     if not rule_supports_learning(target_rule):
@@ -414,21 +414,25 @@ def learn_existing_rule_proposal(
                 true="The matcher is narrow, stable, and tied to the target rule's purpose.",
                 false="The matcher may catch unrelated mail or relies on unstable content.",
             ),
+            "exclusive_to_target": NoulDecision(
+                name="exclusive_to_target",
+                question=(
+                    "Does the selected Matcher identify mail for the target Rule rather than any competing "
+                    "enabled JEV-backed Rule in the target Rule's active source scope?"
+                ),
+                true="It is exclusive to the target Rule's purpose.",
+                false="It may also match one or more competing Rules in the target Rule's source scope.",
+            ),
         },
     )
     state = {
-        "message": {
-            "subject": message.subject,
-            "from_display_name": message.from_display_name,
-            "from_address": message.from_address,
-            "reply_to": message.reply_to,
-            "sender_header": message.sender_header,
-            "return_path": message.return_path,
-            "list_id": message.list_id,
-            "precedence": message.precedence,
-            "auto_submitted": message.auto_submitted,
-        },
+        "message": _message_learning_fields(message),
         "target_rule": build_rule_learning_context(target_rule).to_dict(),
+        "competing_rules": [
+            build_rule_learning_context(rule).to_dict()
+            for rule in competing_rules
+            if rule.id != target_rule.id and rule.enabled and rule.has_jev_fallback
+        ],
         "candidates": [
             {"id": candidate.id, "description": candidate.description, "matcher": candidate.match.as_dict()}
             for candidate in candidates
@@ -442,15 +446,17 @@ def learn_existing_rule_proposal(
     semantic_fit_result = result.answers.get("semantic_fit")
     choice = result.answers.get("candidate")
     safety = result.answers.get("safe_to_generalize")
+    exclusivity = result.answers.get("exclusive_to_target")
     if not isinstance(semantic_fit_result, NoulResult):
         raise RuleError("Jev returned an invalid semantic-fit result")
     if not isinstance(choice, ChoiceResult):
         raise RuleError("Jev returned an invalid rule candidate choice")
-    if not isinstance(safety, NoulResult):
-        raise RuleError("Jev returned an invalid rule generalization result")
+    if not isinstance(safety, NoulResult) or not isinstance(exclusivity, NoulResult):
+        raise RuleError("Jev returned an invalid Matcher safety result")
     semantic_fit = _probability(semantic_fit_result.value, "semantic-fit probability")
     candidate_confidence = _probability(choice.confidence, "candidate confidence")
     safe_probability = _probability(safety.value, "generalization probability")
+    exclusive_probability = _probability(exclusivity.value, "Rule exclusivity probability")
     if not isinstance(choice.probabilities, dict) or set(choice.probabilities) != set(options):
         raise RuleError("Jev returned an incomplete candidate probability distribution")
     for value in choice.probabilities.values():
@@ -468,8 +474,9 @@ def learn_existing_rule_proposal(
         status = "no-safe-candidate"
     elif (
         candidate.auto_safe
-        and candidate_confidence >= MIN_CANDIDATE_CONFIDENCE
-        and safe_probability >= MIN_GENERALIZATION_PROBABILITY
+        and candidate_confidence >= policy.min_candidate_confidence
+        and safe_probability >= policy.min_safe_probability
+        and exclusive_probability >= policy.min_exclusive_probability
     ):
         status = "auto"
     else:
@@ -482,6 +489,7 @@ def learn_existing_rule_proposal(
         status,
         result.model,
         result.request_id,
+        exclusive_probability,
     )
 
 
