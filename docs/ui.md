@@ -15,26 +15,43 @@ The TUI is the interactive frontend for mailbox browsing, unified rules, progres
 | Left / `H`             | Focus the previous pane                                               |
 | Right / `L`            | Focus the next pane                                                   |
 | Tab / Shift+Tab        | Cycle focus through panes                                             |
+| Enter                  | Open the highlighted folder or message                                |
+| `n`                    | Create a folder in the folder pane                                    |
+| `F2`                   | Rename the highlighted non-INBOX folder                               |
+| `D`                    | Delete the highlighted empty folder after confirmation                |
 | Up / Down or `k` / `j` | Move through folders or messages; scroll detail                       |
 | Home / End             | Move to the first or last item or top or bottom of detail             |
 | PageUp / PageDown      | Page through the focused pane                                         |
 | `x`                    | Preview rules on 10 messages in the selected folder                   |
 | `X`                    | Open multi-folder rule preview/apply options                          |
-| `c`                    | Evaluate rules for the selected message                               |
+| `c`                    | Evaluate rules for an opened message                                  |
 | `e`                    | Explain the current evaluation without rerunning it                   |
 | `l`                    | Learn a Matcher for a semantic or JEV-backed recipe Rule              |
-| `a`                    | Apply the displayed MOVE or authorized DELETE plan after confirmation |
+| `a`                    | Apply an actionable MOVE or authorized DELETE plan after confirmation |
 | `R`                    | Open the unified Rules workbench                                      |
-| `p` / `d`              | Inspect routing progress / open system diagnostics                    |
+| `p`                    | Inspect routing progress                                              |
+| `d`                    | Open system diagnostics (Doctor)                                      |
 | `s`                    | Open System for setup, connection, credentials, and config            |
 | `:`                    | Open Command Center and search available operations                   |
 | `G`                    | Open Config Ledger                                                    |
-| `i` / `I`              | Analyze embedded images / review remote images after confirmation     |
+| `i` / `I`              | Analyze embedded images / review remote images when present           |
 | `r`                    | Refresh                                                               |
 | `h` / `?`              | Open keyboard help                                                    |
 | `q`                    | Quit                                                                  |
 
+The bottom shortcut bar reflects the focused folder, message-list, or message-detail pane and current message state. It hides actions that are not applicable, such as evaluation before a message is opened or Apply when there is no actionable plan. Press `h` or `?` for the complete list.
+
+Folder pane: Open, create, rename, delete empty, preview, rules, and refresh actions appear when applicable. Message list: evaluation and image actions appear only after opening a message, and only when their state is available. Message detail: scroll actions replace message-list navigation, while evaluation and image actions remain context-dependent.
+
 The focused pane has a highlighted border. Pane navigation follows the widget currently holding focus, including focus reached with the mouse.
+
+## Folder management
+
+The folder pane shows `n` when connected, `F2` for a highlighted folder that can be renamed, and capital `D` for a highlighted folder that can be deleted. Lowercase `d` remains Doctor. INBOX cannot be renamed or deleted. Folder-management actions run against the server, not cached message counts.
+
+`n` creates a folder using the server's hierarchy delimiter; creation does not subscribe to it automatically. `F2` renames a leaf within its current parent. A server may rename known descendants with the folder, so the confirmation dialog warns when the folder has children.
+
+`D` only deletes empty folders. The operation checks live message status and child folders immediately before deletion, then verifies the server result. IMAP cannot make this check and delete atomic, so another client could add a message between the final check and deletion. The confirmation dialog focuses Cancel first; Enter cancels, and deletion requires moving focus to the explicit confirmation button. A rejected mutation leaves the displayed folder catalog unchanged.
 
 ## Popup keyboard navigation
 
@@ -50,7 +67,7 @@ Batch work uses the same rule-run operation as the CLI. Apply rechecks source an
 
 ## Evaluate and explain one message
 
-Press `c` with a message selected to evaluate the ordered rules. The analysis panel shows Rule results, semantic confidence where available, whether classification came from a deterministic Matcher or JEV, Matcher provenance, skipped semantic evaluations, the first matching Rule, action, and destination when applicable, plus whether outcome is MOVE, KEEP IN PLACE, DELETE, or ALREADY THERE. Evaluation is read-only.
+Press `c` with an opened message to evaluate the ordered rules. The analysis panel shows Rule results, semantic confidence where available, whether classification came from a deterministic Matcher or JEV, Matcher provenance, skipped semantic evaluations, the first matching Rule, action, and destination when applicable, plus whether outcome is MOVE, KEEP IN PLACE, DELETE, or ALREADY THERE. Evaluation is read-only.
 
 Press `e` to explain the existing evaluation. It does not send a second model request or reevaluate. If no evaluation exists yet, the screen tells you to press `c`. Press `a` to confirm the current MOVE or authorized Delete plan. The confirmation names the source folder, exact UID, winning rule, and action, and is bound to the plan shown when it opened. Stale rules, UIDVALIDITY, or message identity fail closed.
 

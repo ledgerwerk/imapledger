@@ -9,7 +9,9 @@ from imapledger.mailbox import (
     DeleteResult,
     FolderCatalog,
     FolderInfo,
+    FolderManager,
     ImapOperationError,
+    MailboxError,
     MessageSelection,
     MessageSort,
     MoveResult,
@@ -19,6 +21,9 @@ from imapledger.mailbox import (
     ScopedMailbox,
     UnsafeMailboxOperation,
     _safe_cause_code,
+    folder_parent_and_leaf,
+    join_folder_name,
+    validate_folder_leaf,
 )
 from tests.fakes import FolderAwareFakeClient
 from tests.fakes import raw_message as _folder_raw_message
@@ -1606,6 +1611,324 @@ def test_folder_catalog_never_calls_message_or_mutation_methods():
         catalog.list_folders()
 
     assert client.calls == ["login", "list_folders", "logout"]
+
+
+class FakeFolderMutationClient:
+    def __init__(
+        self,
+        folders,
+        statuses=None,
+        *,
+        failures=(),
+        verify_create=True,
+        verify_rename=True,
+        verify_delete=True,
+    ):
+        self.listing = list(folders)
+        self.existing = {self._name(row[2]) for row in self.listing}
+        self.statuses = statuses or {}
+        self.failures = set(failures)
+        self.verify_create = verify_create
+        self.verify_rename = verify_rename
+        self.verify_delete = verify_delete
+        self.events = []
+        self.failure_text = "command error: NO password=secret private@example.org RAW_SERVER_DATA"
+
+    @staticmethod
+    def _name(name):
+        return name.decode("utf-8") if isinstance(name, bytes) else name
+
+    def login(self, username, password):
+        self.events.append("login")
+        self.login_args = (username, password)
+        if "login" in self.failures:
+            raise RuntimeError(self.failure_text)
+
+    def logout(self):
+        self.events.append("logout")
+        if "logout" in self.failures:
+            raise RuntimeError(self.failure_text)
+
+    def list_folders(self):
+        self.events.append("list_folders")
+        if "list_folders" in self.failures:
+            raise RuntimeError(self.failure_text)
+        return list(self.listing)
+
+    def folder_status(self, folder, what):
+        self.events.append(("folder_status", folder, what))
+        if "folder_status" in self.failures:
+            raise RuntimeError(self.failure_text)
+        return self.statuses[folder]
+
+    def folder_exists(self, folder):
+        self.events.append(("folder_exists", folder))
+        if "folder_exists" in self.failures:
+            raise RuntimeError(self.failure_text)
+        return folder in self.existing
+
+    def create_folder(self, folder):
+        self.events.append(("create_folder", folder))
+        if "create_folder" in self.failures:
+            raise RuntimeError(self.failure_text)
+        if self.verify_create:
+            self.existing.add(folder)
+            self.listing.append(((b"\\HasNoChildren",), b".", folder))
+
+    def rename_folder(self, source, destination):
+        self.events.append(("rename_folder", source, destination))
+        if "rename_folder" in self.failures:
+            raise RuntimeError(self.failure_text)
+        if self.verify_rename:
+            self.existing.discard(source)
+            self.existing.add(destination)
+            self.listing = [
+                (flags, delimiter, destination if self._name(name) == source else name)
+                for flags, delimiter, name in self.listing
+            ]
+
+    def delete_folder(self, folder):
+        self.events.append(("delete_folder", folder))
+        if "delete_folder" in self.failures:
+            raise RuntimeError(self.failure_text)
+        if self.verify_delete:
+            self.existing.discard(folder)
+            self.listing = [row for row in self.listing if self._name(row[2]) != folder]
+
+
+def make_folder_manager(client, *, factory_options=None):
+    def factory(host, **kwargs):
+        if factory_options is not None:
+            factory_options.update(host=host, **kwargs)
+        return client
+
+    return FolderManager(
+        host="imap.example.org",
+        port=993,
+        username="me@example.org",
+        password="secret",
+        client_factory=factory,
+    )
+
+
+def _mutation_folders(*names):
+    return [((b"\\HasNoChildren",), b".", name) for name in names]
+
+
+def test_folder_naming_helpers_use_the_server_delimiter():
+    assert folder_parent_and_leaf("INBOX.Receipts.Old", ".") == ("INBOX.Receipts", "Old")
+    assert folder_parent_and_leaf("Receipts", ".") == (None, "Receipts")
+    assert folder_parent_and_leaf("Receipts", None) == (None, "Receipts")
+    assert join_folder_name("INBOX", "Receipts", ".") == "INBOX.Receipts"
+    assert join_folder_name(None, "Receipts", ".") == "Receipts"
+    with pytest.raises(UnsafeMailboxOperation, match="does not support nested"):
+        join_folder_name("INBOX", "Receipts", None)
+
+
+@pytest.mark.parametrize("leaf", ["", "  ", "a\x00b", "a\rb", "a\nb", "a.b"])
+def test_validate_folder_leaf_rejects_unsafe_or_hierarchical_names(leaf):
+    with pytest.raises(UnsafeMailboxOperation):
+        validate_folder_leaf(leaf, ".")
+
+
+def test_validate_folder_leaf_accepts_delimiter_free_leaf():
+    validate_folder_leaf("Receipts", ".")
+
+
+def test_folder_manager_creates_and_verifies_missing_folder():
+    client = FakeFolderMutationClient(_mutation_folders("INBOX"))
+    factory_options = {}
+
+    with make_folder_manager(client, factory_options=factory_options) as manager:
+        manager.create_folder("INBOX.Receipts")
+
+    assert "INBOX.Receipts" in client.existing
+    assert client.events == [
+        "login",
+        ("folder_exists", "INBOX.Receipts"),
+        ("create_folder", "INBOX.Receipts"),
+        ("folder_exists", "INBOX.Receipts"),
+        "logout",
+    ]
+    assert factory_options == {
+        "host": "imap.example.org",
+        "port": 993,
+        "ssl": True,
+        "timeout": 30.0,
+        "use_uid": True,
+    }
+    assert client.login_args == ("me@example.org", "secret")
+
+
+def test_folder_manager_rejects_existing_folder_without_mutation():
+    client = FakeFolderMutationClient(_mutation_folders("Receipts"))
+
+    with make_folder_manager(client) as manager:
+        with pytest.raises(UnsafeMailboxOperation, match="already exists"):
+            manager.create_folder("Receipts")
+
+    assert not any(isinstance(event, tuple) and event[0] == "create_folder" for event in client.events)
+
+
+def test_folder_manager_create_requires_server_confirmation():
+    client = FakeFolderMutationClient(_mutation_folders(), verify_create=False)
+
+    with make_folder_manager(client) as manager:
+        with pytest.raises(MailboxError, match="did not confirm"):
+            manager.create_folder("Receipts")
+
+
+def test_folder_manager_sanitizes_create_failure():
+    client = FakeFolderMutationClient(_mutation_folders(), failures={"create_folder"})
+
+    with make_folder_manager(client) as manager:
+        with pytest.raises(ImapOperationError) as raised:
+            manager.create_folder("Receipts")
+
+    assert raised.value.operation == "imap_create_folder"
+    assert "password=secret" not in str(raised.value)
+    assert "RAW_SERVER_DATA" not in str(raised.value)
+
+
+def test_folder_manager_renames_and_verifies_folder():
+    client = FakeFolderMutationClient(_mutation_folders("INBOX", "Old"))
+
+    with make_folder_manager(client) as manager:
+        manager.rename_folder("Old", "New")
+
+    assert "Old" not in client.existing
+    assert "New" in client.existing
+    assert ("rename_folder", "Old", "New") in client.events
+
+
+@pytest.mark.parametrize(
+    ("folders", "source", "destination", "message"),
+    [
+        (_mutation_folders("INBOX"), "Missing", "New", "source folder does not exist"),
+        (_mutation_folders("INBOX", "Old", "New"), "Old", "New", "destination folder already exists"),
+        (_mutation_folders("INBOX"), "INBOX", "New", "INBOX cannot be renamed"),
+        (_mutation_folders("INBOX", "Old"), "Old", "old", "case-only folder rename"),
+        (_mutation_folders("INBOX", "Old"), "Old", "Old", "identical"),
+    ],
+)
+def test_folder_manager_rejects_unsafe_rename_without_mutation(folders, source, destination, message):
+    client = FakeFolderMutationClient(folders)
+
+    with make_folder_manager(client) as manager:
+        with pytest.raises(UnsafeMailboxOperation, match=message):
+            manager.rename_folder(source, destination)
+
+    assert not any(isinstance(event, tuple) and event[0] == "rename_folder" for event in client.events)
+
+
+def test_folder_manager_rename_requires_server_confirmation():
+    client = FakeFolderMutationClient(_mutation_folders("Old"), verify_rename=False)
+
+    with make_folder_manager(client) as manager:
+        with pytest.raises(MailboxError, match="still reports source"):
+            manager.rename_folder("Old", "New")
+
+
+def test_folder_manager_sanitizes_rename_failure():
+    client = FakeFolderMutationClient(_mutation_folders("Old"), failures={"rename_folder"})
+
+    with make_folder_manager(client) as manager:
+        with pytest.raises(ImapOperationError) as raised:
+            manager.rename_folder("Old", "New")
+
+    assert raised.value.operation == "imap_rename_folder"
+    assert "password=secret" not in str(raised.value)
+    assert "RAW_SERVER_DATA" not in str(raised.value)
+
+
+def test_folder_manager_deletes_empty_folder_after_live_status_check():
+    client = FakeFolderMutationClient(_mutation_folders("INBOX", "Old"), {"Old": {b"MESSAGES": 0}})
+
+    with make_folder_manager(client) as manager:
+        manager.delete_empty_folder("Old")
+
+    assert "Old" not in client.existing
+    assert client.events.index(("folder_status", "Old", ("MESSAGES",))) + 1 == client.events.index(
+        ("delete_folder", "Old")
+    )
+
+
+@pytest.mark.parametrize("message_count", [1, 4])
+def test_folder_manager_refuses_folders_with_messages(message_count):
+    client = FakeFolderMutationClient(_mutation_folders("Old"), {"Old": {b"MESSAGES": message_count}})
+
+    with make_folder_manager(client) as manager:
+        with pytest.raises(UnsafeMailboxOperation, match=f"{message_count} messages"):
+            manager.delete_empty_folder("Old")
+
+    assert not any(isinstance(event, tuple) and event[0] == "delete_folder" for event in client.events)
+
+
+@pytest.mark.parametrize("status", [{}, {b"MESSAGES": "invalid"}, {b"MESSAGES": -1}])
+def test_folder_manager_refuses_malformed_delete_status(status):
+    client = FakeFolderMutationClient(_mutation_folders("Old"), {"Old": status})
+
+    with make_folder_manager(client) as manager:
+        with pytest.raises(ImapOperationError) as raised:
+            manager.delete_empty_folder("Old")
+
+    assert raised.value.operation == "imap_folder_delete_status"
+    assert not any(isinstance(event, tuple) and event[0] == "delete_folder" for event in client.events)
+
+
+def test_folder_manager_refuses_folders_with_children():
+    client = FakeFolderMutationClient(_mutation_folders("INBOX", "Parent", "Parent.Child"))
+
+    with make_folder_manager(client) as manager:
+        with pytest.raises(UnsafeMailboxOperation, match="child folders"):
+            manager.delete_empty_folder("Parent")
+
+    assert not any(event == ("folder_status", "Parent", ("MESSAGES",)) for event in client.events)
+    assert not any(isinstance(event, tuple) and event[0] == "delete_folder" for event in client.events)
+
+
+def test_folder_manager_refuses_inbox_and_missing_folder_deletion():
+    client = FakeFolderMutationClient(_mutation_folders("INBOX"))
+
+    with make_folder_manager(client) as manager:
+        with pytest.raises(UnsafeMailboxOperation, match="INBOX cannot be deleted"):
+            manager.delete_empty_folder("inbox")
+        with pytest.raises(UnsafeMailboxOperation, match="no longer exists"):
+            manager.delete_empty_folder("Missing")
+
+    assert not any(isinstance(event, tuple) and event[0] == "delete_folder" for event in client.events)
+
+
+def test_folder_manager_sanitizes_delete_list_status_and_server_failures():
+    list_client = FakeFolderMutationClient(_mutation_folders("Old"), failures={"list_folders"})
+    with make_folder_manager(list_client) as manager:
+        with pytest.raises(ImapOperationError) as list_error:
+            manager.delete_empty_folder("Old")
+    assert list_error.value.operation == "imap_folder_delete_list"
+
+    status_client = FakeFolderMutationClient(_mutation_folders("Old"), failures={"folder_status"})
+    with make_folder_manager(status_client) as manager:
+        with pytest.raises(ImapOperationError) as status_error:
+            manager.delete_empty_folder("Old")
+    assert status_error.value.operation == "imap_folder_delete_status"
+
+    delete_client = FakeFolderMutationClient(
+        _mutation_folders("Old"), {"Old": {b"MESSAGES": 0}}, failures={"delete_folder"}
+    )
+    with make_folder_manager(delete_client) as manager:
+        with pytest.raises(ImapOperationError) as delete_error:
+            manager.delete_empty_folder("Old")
+    assert delete_error.value.operation == "imap_delete_folder"
+    assert "password=secret" not in str(delete_error.value)
+    assert "RAW_SERVER_DATA" not in str(delete_error.value)
+
+
+def test_folder_manager_delete_requires_server_confirmation():
+    client = FakeFolderMutationClient(_mutation_folders("Old"), {"Old": {b"MESSAGES": 0}}, verify_delete=False)
+
+    with make_folder_manager(client) as manager:
+        with pytest.raises(MailboxError, match="still reports folder"):
+            manager.delete_empty_folder("Old")
 
 
 def test_folder_info_is_immutable_and_derives_read_count():

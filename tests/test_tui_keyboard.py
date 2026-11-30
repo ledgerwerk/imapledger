@@ -15,7 +15,7 @@ from imapledger.config import AuthSource, ImapSettings, Settings
 from imapledger.config_ledger import ConfigToolStatus, ConfigToolSummary, ConfigVersionRecord
 from imapledger.config_snapshot import ConfigSnapshotMeta
 from imapledger.mail_service import MessageDetail
-from imapledger.mailbox import MailboxItem
+from imapledger.mailbox import FolderInfo, MailboxItem
 from imapledger.message import MailMessage
 from imapledger.progress_store import ProgressRun
 from imapledger.routing_actions import RuleAction
@@ -40,6 +40,7 @@ from imapledger.tui.config_ledger_screens import (
     ConfigPushRequest,
     ConfigVersionsScreen,
 )
+from imapledger.tui.folder_screens import FolderCreateDialog, FolderDeleteDialog, FolderRenameDialog
 from imapledger.tui.rule_screens import (
     RoutingRuleCenterScreen,
     RoutingRuleEditorScreen,
@@ -702,5 +703,157 @@ def test_review_learning_preview_has_explicit_save_and_safe_focus() -> None:
                 app.push_screen(blocked_screen)
                 await pilot.pause()
                 assert blocked_screen.query_one("#learn-save", Button).disabled
+
+    asyncio.run(scenario())
+
+
+def _folder_info(name: str, delimiter: str | None = ".", flags: frozenset[bytes] = frozenset()) -> FolderInfo:
+    return FolderInfo(name=name, delimiter=delimiter, flags=flags, total=None, unread=None)
+
+
+def test_folder_create_dialog_uses_parent_delimiter_and_submits_effective_name() -> None:
+    async def scenario() -> None:
+        app = _ScreenHost()
+        parent = _folder_info("INBOX.Receipts")
+        dialog = FolderCreateDialog((parent,), selected_folder=parent.name)
+        results: list[object] = []
+
+        async with app.run_test(size=(100, 36)) as pilot:
+            app.push_screen(dialog, results.append)
+            await pilot.pause()
+            name = dialog.query_one("#folder-create-name", Input)
+            assert name.has_focus
+            name.value = "Monthly"
+            await pilot.pause()
+            assert "INBOX.Receipts.Monthly" in str(dialog.query_one("#folder-create-preview", Static).render())
+            await pilot.press("enter")
+            await pilot.pause()
+
+        assert len(results) == 1
+        assert results[0].name == "INBOX.Receipts.Monthly"
+
+    asyncio.run(scenario())
+
+
+def test_folder_create_dialog_disables_unsupported_nesting_but_allows_top_level() -> None:
+    async def scenario() -> None:
+        app = _ScreenHost()
+        parent = _folder_info("Flat", delimiter=None)
+        dialog = FolderCreateDialog((parent,), selected_folder=parent.name)
+        results: list[object] = []
+
+        async with app.run_test(size=(100, 36)) as pilot:
+            app.push_screen(dialog, results.append)
+            await pilot.pause()
+            name = dialog.query_one("#folder-create-name", Input)
+            name.value = "Child"
+            await pilot.pause()
+            assert dialog.query_one("#folder-create-submit", Button).disabled
+            dialog.query_one("#folder-create-parent", Select).value = ""
+            await pilot.pause()
+            assert not dialog.query_one("#folder-create-submit", Button).disabled
+            await pilot.press("enter")
+            await pilot.pause()
+
+        assert results[0].name == "Child"
+
+    asyncio.run(scenario())
+
+
+def test_folder_create_dialog_escape_cancels() -> None:
+    async def scenario() -> None:
+        app = _ScreenHost()
+        dialog = FolderCreateDialog(())
+        results: list[object] = []
+
+        async with app.run_test(size=(100, 36)) as pilot:
+            app.push_screen(dialog, results.append)
+            await pilot.pause()
+            await pilot.press("escape")
+            await pilot.pause()
+
+        assert results == [None]
+
+    asyncio.run(scenario())
+
+
+def test_folder_rename_dialog_focuses_name_and_shows_new_path() -> None:
+    async def scenario() -> None:
+        app = _ScreenHost()
+        folder = _folder_info("INBOX.Receipts")
+        dialog = FolderRenameDialog((folder,), folder)
+        results: list[object] = []
+
+        async with app.run_test(size=(100, 36)) as pilot:
+            app.push_screen(dialog, results.append)
+            await pilot.pause()
+            name = dialog.query_one("#folder-rename-name", Input)
+            assert name.has_focus
+            name.value = "Bills"
+            await pilot.pause()
+            assert "INBOX.Bills" in str(dialog.query_one("#folder-rename-preview", Static).render())
+            await pilot.press("enter")
+            await pilot.pause()
+
+        assert results[0].source == "INBOX.Receipts"
+        assert results[0].destination == "INBOX.Bills"
+
+    asyncio.run(scenario())
+
+
+def test_folder_rename_dialog_discloses_subtree_and_special_use_warning() -> None:
+    folder = _folder_info("INBOX.Junk", flags=frozenset({b"\\JUNK"}))
+    child = _folder_info("INBOX.Junk.Archive")
+    dialog = FolderRenameDialog((folder, child), folder)
+
+    warning = dialog._warning_text()
+    assert "rename the entire subtree" in warning
+    assert "special-use folder (JUNK)" in warning
+
+
+def test_folder_rename_dialog_escape_cancels() -> None:
+    async def scenario() -> None:
+        app = _ScreenHost()
+        folder = _folder_info("INBOX.Receipts")
+        dialog = FolderRenameDialog((folder,), folder)
+        results: list[object] = []
+
+        async with app.run_test(size=(100, 36)) as pilot:
+            app.push_screen(dialog, results.append)
+            await pilot.pause()
+            await pilot.press("escape")
+            await pilot.pause()
+
+        assert results == [None]
+
+    asyncio.run(scenario())
+
+
+def test_folder_delete_dialog_requires_explicit_navigation_to_delete() -> None:
+    async def scenario() -> None:
+        app = _ScreenHost()
+        first = FolderDeleteDialog("INBOX.Old")
+        first_result: list[bool] = []
+
+        async with app.run_test(size=(100, 36)) as pilot:
+            app.push_screen(first, first_result.append)
+            await pilot.pause()
+            cancel = first.query_one("#folder-delete-cancel", Button)
+            assert app.focused is cancel
+            assert "INBOX.Old" in str(first.query_one("Static").render())
+            await pilot.press("enter")
+            await pilot.pause()
+            assert first_result == [False]
+
+            second = FolderDeleteDialog("INBOX.Old")
+            second_result: list[bool] = []
+            app.push_screen(second, second_result.append)
+            await pilot.pause()
+            assert app.focused is second.query_one("#folder-delete-cancel", Button)
+            await pilot.press("tab")
+            assert app.focused is second.query_one("#folder-delete-confirm", Button)
+            await pilot.press("enter")
+            await pilot.pause()
+            assert second_result == [True]
 
     asyncio.run(scenario())

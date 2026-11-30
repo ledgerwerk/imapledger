@@ -1,5 +1,12 @@
 from .clean import CleanOperation, CleanPreflight, CleanRequest, CleanResult
 from .doctor import DoctorOperation, DoctorRequest
+from .folders import (
+    FolderCreateRequest,
+    FolderDeleteRequest,
+    FolderManagementOperation,
+    FolderMutationResult,
+    FolderRenameRequest,
+)
 from .models import ErrorPresentation, OperationEvent, OperationEventKind
 from .operation_registry import (
     OPERATION_BY_ID,
@@ -25,6 +32,11 @@ __all__ = [
     "CleanPreflight",
     "CleanRequest",
     "CleanResult",
+    "FolderCreateRequest",
+    "FolderDeleteRequest",
+    "FolderManagementOperation",
+    "FolderMutationResult",
+    "FolderRenameRequest",
     "RuleRunOperation",
     "RuleRunPreflight",
     "RuleRunRequest",

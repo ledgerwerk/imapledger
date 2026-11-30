@@ -214,6 +214,19 @@ class _FolderClient(Protocol):
     def folder_status(self, folder: str, what: Any = None) -> Mapping[Any, Any]: ...
 
 
+class _FolderMutationClient(Protocol):
+    def login(self, username: str, password: str) -> Any: ...
+    def logout(self) -> Any: ...
+    def list_folders(self, directory: str = "", pattern: str = "*") -> Any: ...
+    def folder_status(self, folder: str, what: Any = None) -> Mapping[Any, Any]: ...
+    def folder_exists(self, folder: str) -> bool: ...
+    def create_folder(self, folder: str) -> Any: ...
+    def rename_folder(self, source: str, destination: str) -> Any: ...
+    def delete_folder(self, folder: str) -> Any: ...
+
+
+FolderMutationClientFactory = Callable[..., _FolderMutationClient]
+
 FolderClientFactory = Callable[..., _FolderClient]
 
 ClientFactory = Callable[..., _Client]
@@ -435,6 +448,221 @@ class FolderCatalog:
         if self._client is None:
             raise MailboxError("folder catalog is not open")
         return self._client
+
+
+class FolderManager:
+    """An explicit account-wide IMAP folder mutation surface."""
+
+    def __init__(
+        self,
+        *,
+        host: str,
+        port: int,
+        username: str,
+        password: str,
+        timeout: float = 30.0,
+        client_factory: FolderMutationClientFactory | None = None,
+    ) -> None:
+        self._host = host
+        self._port = port
+        self._username = username
+        self._password = password
+        self._timeout = timeout
+        self._client_factory = client_factory or _default_folder_client_factory
+        self._client: _FolderMutationClient | None = None
+
+    def __enter__(self) -> FolderManager:
+        try:
+            client = self._client_factory(
+                self._host,
+                port=self._port,
+                ssl=True,
+                timeout=self._timeout,
+                use_uid=True,
+            )
+        except Exception as exc:
+            raise _operation_error(
+                operation="imap_connect",
+                message="could not establish IMAP connection",
+                exc=exc,
+            ) from exc
+
+        try:
+            client.login(self._username, self._password)
+        except Exception as exc:
+            try:
+                client.logout()
+            except Exception:
+                pass
+            raise _operation_error(
+                operation="imap_login",
+                message="IMAP login failed",
+                exc=exc,
+            ) from exc
+        finally:
+            self._password = ""
+        self._client = client
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        client = self._client
+        self._client = None
+        self._password = ""
+        if client is None:
+            return
+        try:
+            client.logout()
+        except Exception as logout_exc:
+            if exc is None:
+                raise _operation_error(
+                    operation="imap_logout",
+                    message="IMAP logout failed",
+                    exc=logout_exc,
+                ) from logout_exc
+
+    def create_folder(self, name: str) -> None:
+        validate_folder_leaf(name, None)
+        client = self._require_client()
+        if self._folder_exists(client, name, operation="imap_create_folder"):
+            raise UnsafeMailboxOperation("folder already exists")
+        try:
+            client.create_folder(name)
+        except Exception as exc:
+            raise _operation_error(
+                operation="imap_create_folder",
+                message="could not create IMAP folder",
+                exc=exc,
+                folder=name,
+            ) from exc
+        if self._folder_exists(client, name, operation="imap_create_folder"):
+            return
+        raise MailboxError("server did not confirm created folder")
+
+    def rename_folder(self, source: str, destination: str) -> None:
+        validate_folder_leaf(source, None)
+        validate_folder_leaf(destination, None)
+        if source.casefold() == "inbox":
+            raise UnsafeMailboxOperation("INBOX cannot be renamed")
+        if source == destination:
+            raise UnsafeMailboxOperation("source and destination are identical")
+        if source.casefold() == destination.casefold():
+            raise UnsafeMailboxOperation("case-only folder rename is not supported")
+
+        client = self._require_client()
+        if not self._folder_exists(client, source, operation="imap_rename_folder"):
+            raise UnsafeMailboxOperation("source folder does not exist")
+        if self._folder_exists(client, destination, operation="imap_rename_folder"):
+            raise UnsafeMailboxOperation("destination folder already exists")
+        try:
+            client.rename_folder(source, destination)
+        except Exception as exc:
+            raise _operation_error(
+                operation="imap_rename_folder",
+                message="could not rename IMAP folder",
+                exc=exc,
+                folder=source,
+            ) from exc
+        if self._folder_exists(client, source, operation="imap_rename_folder"):
+            raise MailboxError("server still reports source folder after rename")
+        if not self._folder_exists(client, destination, operation="imap_rename_folder"):
+            raise MailboxError("server did not confirm folder rename")
+
+    def delete_empty_folder(self, name: str) -> None:
+        validate_folder_leaf(name, None)
+        if name.casefold() == "inbox":
+            raise UnsafeMailboxOperation("INBOX cannot be deleted")
+
+        client = self._require_client()
+        try:
+            listed_folders = client.list_folders()
+            folders = []
+            for _, raw_delimiter, raw_name in listed_folders:
+                if not isinstance(raw_name, (str, bytes)):
+                    raise ValueError("folder listing contains an invalid mailbox name")
+                folder_name = raw_name.decode("utf-8") if isinstance(raw_name, bytes) else raw_name
+                folders.append((folder_name, _normalize_folder_delimiter(raw_delimiter)))
+        except Exception as exc:
+            raise _operation_error(
+                operation="imap_folder_delete_list",
+                message="could not verify folder structure",
+                exc=exc,
+                folder=name,
+            ) from exc
+
+        source = next(((folder_name, delimiter) for folder_name, delimiter in folders if folder_name == name), None)
+        if source is None:
+            raise UnsafeMailboxOperation("folder no longer exists")
+        _, delimiter = source
+        if delimiter is not None:
+            child_prefix = f"{name}{delimiter}"
+            if any(folder_name != name and folder_name.startswith(child_prefix) for folder_name, _ in folders):
+                raise UnsafeMailboxOperation("folder has child folders")
+
+        try:
+            status = client.folder_status(name, ("MESSAGES",))
+            message_count = _status_int(status, "MESSAGES")
+        except Exception as exc:
+            raise _operation_error(
+                operation="imap_folder_delete_status",
+                message="could not verify folder message count",
+                exc=exc,
+                folder=name,
+            ) from exc
+        if message_count != 0:
+            raise UnsafeMailboxOperation(f"folder is not empty ({message_count} messages)")
+
+        try:
+            client.delete_folder(name)
+        except Exception as exc:
+            raise _operation_error(
+                operation="imap_delete_folder",
+                message="could not delete empty IMAP folder",
+                exc=exc,
+                folder=name,
+            ) from exc
+        if self._folder_exists(client, name, operation="imap_delete_folder"):
+            raise MailboxError("server still reports folder after DELETE")
+
+    @staticmethod
+    def _folder_exists(client: _FolderMutationClient, name: str, *, operation: str) -> bool:
+        try:
+            return bool(client.folder_exists(name))
+        except Exception as exc:
+            raise _operation_error(
+                operation=operation,
+                message="could not verify IMAP folder",
+                exc=exc,
+                folder=name,
+            ) from exc
+
+    def _require_client(self) -> _FolderMutationClient:
+        if self._client is None:
+            raise MailboxError("folder manager is not open")
+        return self._client
+
+
+def folder_parent_and_leaf(name: str, delimiter: str | None) -> tuple[str | None, str]:
+    if delimiter is None or delimiter == "":
+        return None, name
+    parent, separator, leaf = name.rpartition(delimiter)
+    return (parent, leaf) if separator else (None, name)
+
+
+def join_folder_name(parent: str | None, leaf: str, delimiter: str | None) -> str:
+    if not parent:
+        return leaf
+    if delimiter is None or delimiter == "":
+        raise UnsafeMailboxOperation("selected folder does not support nested folders")
+    return f"{parent}{delimiter}{leaf}"
+
+
+def validate_folder_leaf(leaf: str, delimiter: str | None) -> None:
+    if not isinstance(leaf, str) or not leaf.strip():
+        raise UnsafeMailboxOperation("folder name must not be empty")
+    if any(character in leaf for character in ("\x00", "\r", "\n")):
+        raise UnsafeMailboxOperation("folder name contains an unsafe character")
+    if delimiter and delimiter in leaf:
+        raise UnsafeMailboxOperation("folder name must not contain the hierarchy delimiter")
 
 
 def _normalize_uid_scope(values: Collection[int] | None) -> tuple[int, ...] | None:

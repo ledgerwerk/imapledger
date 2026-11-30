@@ -14,11 +14,11 @@ from typing import Any, cast
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.events import DescendantFocus
 from textual.widgets import (
     Button,
     Checkbox,
     DataTable,
-    Footer,
     Header,
     Input,
     Label,
@@ -34,6 +34,10 @@ from ..application import (
     DoctorOperation,
     DoctorRequest,
     ErrorPresentation,
+    FolderCreateRequest,
+    FolderDeleteRequest,
+    FolderManagementOperation,
+    FolderRenameRequest,
     OperationContext,
     ProgressOperation,
     RuleEvaluationOperation,
@@ -62,7 +66,7 @@ from ..credentials import (
 )
 from ..image_analysis import ImageAnalysisReport, ImageAnalysisService, ImageRecommendation, ImageSkip
 from ..mail_service import MessageDetail
-from ..mailbox import FolderInfo, MessageSort, ProcessingMailbox
+from ..mailbox import FolderInfo, MailboxError, MessageSort, ProcessingMailbox
 from ..message import MailSummary
 from ..preflight import SourcePreflightResult, preflight_source
 from ..processing_engine import ProcessedMessage, ProcessingReport
@@ -88,6 +92,7 @@ from .config_ledger_screens import (
     ConfigTextScreen,
     ConfigVersionsScreen,
 )
+from .folder_screens import FolderCreateDialog, FolderDeleteDialog, FolderRenameDialog
 from .modal import KeyboardModalScreen
 from .rule_screens import (
     MatcherRemovalConfirmation,
@@ -104,6 +109,7 @@ from .rule_screens import (
     RuleTestResultScreen,
 )
 from .session import AppSession, SessionState
+from .shortcut_bar import ContextShortcutBar, MainPane, ShortcutHint
 from .system_screens import (
     ConnectDialog,
     CredentialDeleteDialog,
@@ -1003,7 +1009,7 @@ class HelpScreen(KeyboardModalScreen[None]):
                     "  PageUp/Down     page in the focused pane\n"
                     "  Enter           open folder or message\n\n"
                     "Rule workflow\n"
-                    "  c               evaluate rules for the selected message\n"
+                    "  c               evaluate rules for an opened message\n"
                     "  e               explain the current evaluation without another model request\n"
                     "  x               preview rules on the next 10 messages in this folder\n"
                     "  X               apply rules to this folder (preflight and confirmation)\n"
@@ -1024,8 +1030,14 @@ class HelpScreen(KeyboardModalScreen[None]):
                     "  d               delete selected rule\n"
                     "  m               preview/apply legacy rule migration\n\n"
                     "Full rule evaluation shows the first matching rule or KEEP IN PLACE.\n\n"
+                    "Folder management\n"
+                    "  n               create a folder\n"
+                    "  F2              rename the highlighted folder (not INBOX)\n"
+                    "  D               delete an empty folder (lowercase d remains Doctor)\n"
+                    "  Delete checks live messages and child folders; Cancel is the safe default\n\n"
                     "General\n"
                     "  Image loading   is privacy-sensitive and always requires confirmation\n\n"
+                    "  Context bar     shows shortcuts for the focused pane and current message state\n\n"
                     "  h / ?           show help (h closes this page)\n"
                     "  Escape          close help\n"
                     "  q               quit (or close help)\n\n"
@@ -1057,6 +1069,9 @@ class MailReviewApp(App[None]):
         Binding("r", "refresh", "Refresh"),
         Binding("p", "progress", "Progress"),
         Binding("d", "doctor", "Doctor"),
+        Binding("n", "create_folder", "New folder"),
+        Binding("f2", "rename_folder", "Rename folder"),
+        Binding("D", "delete_folder", "Delete empty folder"),
         Binding("x", "preview_rules_ten", "Preview 10"),
         Binding("X", "apply_rules_dialog", "Apply rules…"),
         Binding("c", "evaluate_rules", "Evaluate rules"),
@@ -1094,7 +1109,8 @@ class MailReviewApp(App[None]):
     #visual-analysis { height: 6; border-top: solid $primary-background; padding-top: 1; overflow-y: auto; }
     #analysis { height: 8; border-top: solid $primary-background; padding-top: 1; overflow-y: auto; }
     #activity { height: 5; border-top: solid $primary-background; padding-top: 1; overflow-y: auto; }
-    #status { height: 1; dock: bottom; background: $primary-background; color: $text; }
+    #status { height: 1; background: $primary-background; color: $text; }
+    #shortcut-bar { height: 1; background: $primary-background; color: $text; }
     """
 
     def __init__(
@@ -1110,6 +1126,7 @@ class MailReviewApp(App[None]):
         action_service: Any | None = None,
         image_analysis_service: Any | None = None,
         remote_image_loader: Any | None = None,
+        folder_management_operation_factory: Callable[..., FolderManagementOperation] = FolderManagementOperation,
     ) -> None:
         super().__init__()
         self.session = session
@@ -1125,6 +1142,7 @@ class MailReviewApp(App[None]):
             action_service = session.action_service
         self.config = config
         self._password = password
+        self._folder_management_operation_factory = folder_management_operation_factory
         self.mail_service = mail_service
         self.settings = settings
         self.routing_rules = routing_rules or RoutingRuleSet()
@@ -1158,6 +1176,7 @@ class MailReviewApp(App[None]):
         self._message_generation = 0
         self._evaluation_generation = 0
         self._action_running = False
+        self._folder_mutation_running = False
         self._activity: list[str] = []
         self._rule_run_running = False
         self._rule_run_job: RuleRunJobScreen | None = None
@@ -1191,7 +1210,7 @@ class MailReviewApp(App[None]):
                 yield Static("Analysis will not run until requested.", id="analysis", markup=False)
                 yield Static("Activity", id="activity", markup=False)
         yield Static("Starting", id="status", markup=False)
-        yield Footer()
+        yield ContextShortcutBar(id="shortcut-bar")
 
     def on_resize(self, event: Any) -> None:
         workspace = self.query_one("#workspace")
@@ -1215,7 +1234,11 @@ class MailReviewApp(App[None]):
             self.query_one("#analysis").styles.height = 8
             self.query_one("#activity").styles.height = 8
 
+    def on_descendant_focus(self, _event: DescendantFocus) -> None:
+        self._refresh_shortcut_bar()
+
     def on_mount(self) -> None:
+        self._refresh_shortcut_bar()
         self.query_one("#messages", DataTable).add_columns("Folder", "Read", "UID", "From", "Subject", "Date", "Size")
         self._render_mail_controls(total=0)
         if self.mail_service is None:
@@ -1278,11 +1301,12 @@ class MailReviewApp(App[None]):
         unread = f" ({folder.unread} unread)" if folder.unread else ""
         return f"{folder.name}{counts}{unread}"
 
-    def _render_folders(self) -> None:
+    def _render_folders(self, *, selected_folder: str | None = None) -> None:
         folders = tuple(folder for folder in self.folders if folder.selectable)
         view = self.query_one("#folders", ListView)
         current_names = tuple(self._folder_item_by_name)
         folder_names = tuple(folder.name for folder in folders)
+        highlighted = selected_folder or self._highlighted_folder() or self._selected_folder
         if current_names != folder_names:
             view.clear()
             self._folder_item_by_name = {}
@@ -1290,10 +1314,15 @@ class MailReviewApp(App[None]):
                 item = FolderListItem(folder.name, self._folder_label(folder))
                 self._folder_item_by_name[folder.name] = item
                 view.append(item)
-            return
+        else:
+            for folder in folders:
+                self._folder_item_by_name[folder.name].query_one(Label).update(self._folder_label(folder))
+        if highlighted in self._folder_item_by_name:
+            view.index = folder_names.index(highlighted)
 
-        for folder in folders:
-            self._folder_item_by_name[folder.name].query_one(Label).update(self._folder_label(folder))
+    def on_list_view_highlighted(self, event: ListView.Highlighted) -> None:
+        if event.list_view.id == "folders":
+            self._refresh_shortcut_bar()
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
         if event.list_view.id != "folders" or not isinstance(event.item, FolderListItem):
@@ -1307,6 +1336,228 @@ class MailReviewApp(App[None]):
             exclusive=True,
             exit_on_error=False,
         )
+
+    def _highlighted_folder(self) -> str | None:
+        item = self.query_one("#folders", ListView).highlighted_child
+        return item.folder_name if isinstance(item, FolderListItem) else None
+
+    def _highlighted_folder_info(self) -> FolderInfo | None:
+        name = self._highlighted_folder()
+        return next((folder for folder in self.folders if folder.name == name and folder.selectable), None)
+
+    def _folder_mutation_ready(self) -> bool:
+        if self.settings is None or not self._password or self.mail_service is None:
+            self._set_status("Folder management requires a connected IMAP session.")
+            return False
+        if self._action_running:
+            self._set_status("Wait for the current mailbox action to finish before managing folders.")
+            return False
+        if self._folder_mutation_running:
+            self._set_status("A folder operation is already running.")
+            return False
+        return True
+
+    def action_create_folder(self) -> None:
+        if not self._folder_mutation_ready():
+            return
+        self.push_screen(
+            FolderCreateDialog(self.folders, selected_folder=self._highlighted_folder()),
+            self._folder_create_submitted,
+        )
+
+    def _folder_create_submitted(self, request: FolderCreateRequest | None) -> None:
+        if request is not None:
+            self._start_folder_mutation(lambda: self._create_folder_job(request))
+
+    def action_rename_folder(self) -> None:
+        if not self._folder_mutation_ready():
+            return
+        folder = self._highlighted_folder_info()
+        if folder is None:
+            self._set_status("Select a folder to rename.")
+            return
+        if folder.name.casefold() == "inbox":
+            self._set_status("INBOX cannot be renamed.")
+            return
+        self.push_screen(FolderRenameDialog(self.folders, folder), self._folder_rename_submitted)
+
+    def _folder_rename_submitted(self, request: FolderRenameRequest | None) -> None:
+        if request is not None:
+            self._start_folder_mutation(lambda: self._rename_folder_job(request))
+
+    def action_delete_folder(self) -> None:
+        if not self._folder_mutation_ready():
+            return
+        folder = self._highlighted_folder_info()
+        if folder is None:
+            self._set_status("Select a folder to delete.")
+            return
+        if folder.name.casefold() == "inbox":
+            self._set_status("INBOX cannot be deleted.")
+            return
+        view = self.query_one("#folders", ListView)
+        active = folder.name in {self._selected_folder, self._list_folder} or (
+            self._detail is not None and self._detail.folder == folder.name
+        )
+        previous_index = view.index or 0
+        self.push_screen(
+            FolderDeleteDialog(folder.name),
+            lambda confirmed: self._folder_delete_confirmed(folder.name, confirmed, active, previous_index),
+        )
+
+    def _folder_delete_confirmed(
+        self,
+        name: str,
+        confirmed: bool | None,
+        active: bool,
+        previous_index: int,
+    ) -> None:
+        if confirmed:
+            self._start_folder_mutation(
+                lambda: self._delete_folder_job(name, active=active, previous_index=previous_index)
+            )
+
+    def _start_folder_mutation(self, job_factory: Callable[[], Any]) -> None:
+        if self._folder_mutation_running:
+            self._set_status("A folder operation is already running.")
+            return
+        self._folder_mutation_running = True
+        self.run_worker(job_factory(), group="folder-mutation", exclusive=True, exit_on_error=False)
+
+    async def _run_folder_management(self, operation_name: str, request: object) -> None:
+        if self.settings is None:
+            raise RuntimeError("configuration is unavailable")
+        operation = self._folder_management_operation_factory(self.settings)
+        method = getattr(operation, operation_name)
+        await asyncio.to_thread(method, request, password=self._password)
+
+    @staticmethod
+    def _folder_operation_error(exc: Exception) -> str:
+        return str(exc) if isinstance(exc, MailboxError) else type(exc).__name__
+
+    async def _create_folder_job(self, request: FolderCreateRequest) -> None:
+        try:
+            await self._run_folder_management("create", request)
+            self._activity.append(f"Created folder {request.name}.")
+            self._render_activity()
+            try:
+                await self._reload_folder_catalog(selected_folder=self._selected_folder)
+            except Exception as exc:
+                self._set_status(f"Folder created, but refresh failed: {self._folder_operation_error(exc)}")
+            else:
+                self._set_status(f"Created folder {request.name}.")
+        except Exception as exc:
+            self._set_status(f"Folder creation failed: {self._folder_operation_error(exc)}")
+        finally:
+            self._folder_mutation_running = False
+
+    async def _rename_folder_job(self, request: FolderRenameRequest) -> None:
+        highlighted = self._highlighted_folder()
+        source = request.source
+        active = source in {self._selected_folder, self._list_folder} or (
+            self._detail is not None and self._detail.folder == source
+        )
+        try:
+            await self._run_folder_management("rename", request)
+            self._activity.append(f"Renamed folder {source} to {request.destination}.")
+            self._render_activity()
+            generation = None
+            if active:
+                self._page_offset = 0
+                generation = self._begin_folder_load(request.destination)
+            target = request.destination if active or highlighted == source else highlighted
+            try:
+                await self._reload_folder_catalog(selected_folder=target)
+            except Exception as exc:
+                self._set_status(f"Folder renamed, but refresh failed: {self._folder_operation_error(exc)}")
+                return
+            if active:
+                if request.destination not in self._folder_item_by_name:
+                    self._clear_folder_browser_state()
+                    self._set_status("Folder renamed, but the server did not return it in LIST.")
+                else:
+                    await self._select_folder(request.destination, generation)
+            else:
+                self._set_status(f"Renamed folder {source} to {request.destination}.")
+        except Exception as exc:
+            self._set_status(f"Folder rename failed: {self._folder_operation_error(exc)}")
+        finally:
+            self._folder_mutation_running = False
+
+    async def _delete_folder_job(
+        self,
+        name: str,
+        *,
+        active: bool,
+        previous_index: int,
+    ) -> None:
+        view = self.query_one("#folders", ListView)
+        try:
+            await self._run_folder_management("delete_empty", FolderDeleteRequest(name))
+            self._activity.append(f"Deleted empty folder {name}.")
+            self._render_activity()
+            if active:
+                self._clear_folder_browser_state()
+            try:
+                await self._reload_folder_catalog()
+            except Exception as exc:
+                self._set_status(f"Folder deleted, but refresh failed: {self._folder_operation_error(exc)}")
+                return
+            remaining = tuple(self._folder_item_by_name)
+            if not remaining:
+                view.focus()
+                self._set_status(f"Deleted empty folder {name}. No folders remain.")
+                return
+            next_index = min(previous_index, len(remaining) - 1)
+            next_folder = remaining[next_index]
+            view.index = next_index
+            view.focus()
+            if active:
+                generation = self._begin_folder_load(next_folder)
+                await self._select_folder(next_folder, generation)
+            else:
+                self._set_status(f"Deleted empty folder {name}.")
+        except Exception as exc:
+            self._set_status(f"Folder deletion failed: {self._folder_operation_error(exc)}")
+        finally:
+            self._folder_mutation_running = False
+
+    async def _reload_folder_catalog(self, *, selected_folder: str | None = None) -> None:
+        if self.mail_service is None:
+            raise RuntimeError("mail service is disconnected")
+        self.folders = await asyncio.to_thread(self.mail_service.list_folders, include_counts=False)
+        self._render_folders(selected_folder=selected_folder)
+        self.run_worker(
+            self._refresh_counts(),
+            group="folder-counts",
+            exclusive=True,
+            exit_on_error=False,
+        )
+
+    def _clear_folder_browser_state(self) -> None:
+        self._folder_generation += 1
+        self._message_generation += 1
+        self._evaluation_generation += 1
+        self._image_generation += 1
+        self._selected_folder = None
+        self._list_folder = None
+        self._loading_folder = None
+        self._detail = None
+        self._analysis = None
+        self._analysis_read_only = False
+        self._image_analysis = None
+        self._remote_image_analysis = None
+        self._remote_image_skips = ()
+        self._remote_images_loaded = None
+        self._rows = []
+        self._page_offset = 0
+        self._page_has_previous = False
+        self._page_has_next = False
+        self.query_one("#messages", DataTable).clear()
+        self.query_one("#message-detail", MessageDetailView).update("Select a message to read its text content.")
+        self.query_one("#visual-analysis", Static).update("Visual content is inventoried when a message opens.")
+        self.query_one("#analysis", Static).update("Analysis will not run until requested.")
+        self._render_mail_controls(total=0)
 
     def _begin_folder_load(self, folder: str) -> int:
         self._folder_generation += 1
@@ -2099,6 +2350,9 @@ class MailReviewApp(App[None]):
             self._rule_run_running = False
 
     def action_evaluate_rules(self) -> None:
+        if not self._has_open_message():
+            self._set_status("Select a message first.")
+            return
         self.run_worker(self._evaluate_rules(), group="rule-evaluation", exclusive=True, exit_on_error=False)
 
     def action_explain(self) -> None:
@@ -2727,6 +2981,7 @@ class MailReviewApp(App[None]):
         confirmed, allow_delete = choice
         if confirmed and not self._action_running:
             self._action_running = True
+            self._refresh_shortcut_bar()
             self.run_worker(
                 self._apply_confirmed(analysis, detail, allow_delete),
                 group="action",
@@ -2791,6 +3046,7 @@ class MailReviewApp(App[None]):
             self._set_status(f"Action failed: {type(exc).__name__}")
         finally:
             self._action_running = False
+            self._refresh_shortcut_bar()
 
     def action_refresh(self) -> None:
         if self.mail_service is None:
@@ -2869,6 +3125,124 @@ class MailReviewApp(App[None]):
                 return self._PANE_IDS.index(widget.id)
             widget = widget.parent
         return 0
+
+    def _active_main_pane(self) -> MainPane:
+        return MainPane(self._PANE_IDS[self._focused_pane_index()])
+
+    def _has_selected_folder(self) -> bool:
+        return self._selected_folder in self._folder_item_by_name
+
+    def _has_open_message(self) -> bool:
+        return self._detail is not None and self._detail.item.message is not None
+
+    def _has_evaluation(self) -> bool:
+        return self._analysis is not None
+
+    def _has_actionable_evaluation(self) -> bool:
+        analysis = self._analysis
+        return (
+            self._has_open_message()
+            and analysis is not None
+            and not self._analysis_read_only
+            and not self._action_running
+            and self.action_service is not None
+            and analysis.action is RoutingAction.MOVE
+            and analysis.destination is not None
+        )
+
+    def _has_embedded_images(self) -> bool:
+        return (
+            self._has_open_message()
+            and self.image_analysis_service is not None
+            and bool(self._detail.item.message.images)
+        )
+
+    def _has_remote_images(self) -> bool:
+        return (
+            self._has_open_message()
+            and self.remote_image_loader is not None
+            and self.image_analysis_service is not None
+            and bool(self._detail.item.message.remote_images)
+        )
+
+    def _can_learn_current_message(self) -> bool:
+        detail = self._detail
+        if (
+            detail is None
+            or detail.item.message is None
+            or self.routing_rule_service is None
+            or not any(rule_supports_learning(rule) for rule in self.routing_rules.rules)
+        ):
+            return False
+        return not (
+            self.settings is not None
+            and self.settings.config_store is not None
+            and detail.folder == self.settings.config_store.folder
+        )
+
+    def _shortcut_hints(self) -> tuple[ShortcutHint, ...]:
+        pane = self._active_main_pane()
+        selected_folder = self._has_selected_folder()
+        highlighted_folder = self._highlighted_folder_info()
+        can_manage_folders = (
+            self.settings is not None
+            and bool(self._password)
+            and self.mail_service is not None
+            and not self._action_running
+            and not self._folder_mutation_running
+        )
+        hints: list[ShortcutHint] = []
+        if pane is MainPane.FOLDERS:
+            hints.append(ShortcutHint("Enter", "Open"))
+            if can_manage_folders:
+                hints.append(ShortcutHint("n", "New folder"))
+            if can_manage_folders and highlighted_folder is not None and highlighted_folder.name.casefold() != "inbox":
+                hints.extend((ShortcutHint("F2", "Rename"), ShortcutHint("D", "Delete empty")))
+        elif pane is MainPane.MESSAGES:
+            hints.extend(
+                (
+                    ShortcutHint("Enter", "Open message"),
+                    ShortcutHint("j/k", "Move"),
+                    ShortcutHint("g/G", "First/last"),
+                )
+            )
+        else:
+            hints.extend((ShortcutHint("j/k", "Scroll"), ShortcutHint("g/G", "Top/bottom")))
+
+        if pane in {MainPane.MESSAGES, MainPane.DETAIL} and self._has_open_message():
+            if self.settings is not None:
+                hints.append(ShortcutHint("c", "Evaluate"))
+            if self._has_evaluation():
+                hints.append(ShortcutHint("e", "Explain"))
+            if self._has_actionable_evaluation():
+                hints.append(ShortcutHint("a", "Apply"))
+            if self._can_learn_current_message():
+                hints.append(ShortcutHint("l", "Learn"))
+            if self._has_embedded_images():
+                hints.append(ShortcutHint("i", "Images"))
+            if self._has_remote_images():
+                hints.append(ShortcutHint("I", "Remote images"))
+
+        if pane in {MainPane.FOLDERS, MainPane.MESSAGES} and selected_folder:
+            hints.extend((ShortcutHint("x", "Preview 10"), ShortcutHint("X", "Apply rules")))
+
+        if self.routing_rule_service is not None:
+            hints.append(ShortcutHint("R", "Rules"))
+        if self.mail_service is not None:
+            hints.append(ShortcutHint("r", "Refresh"))
+        hints.extend(
+            (
+                ShortcutHint("h", "Help"),
+                ShortcutHint("q", "Quit"),
+                ShortcutHint("←/→", "Pane"),
+            )
+        )
+        return tuple(hints)
+
+    def _refresh_shortcut_bar(self) -> None:
+        if not self.is_mounted or not self.screen_stack or self.screen is not self.screen_stack[0]:
+            return
+        self.query_one("#shortcut-bar", ContextShortcutBar).update_hints(self._shortcut_hints())
 
     def _focus_pane(self, index: int) -> None:
         self.query_one(f"#{self._PANE_IDS[index]}").focus()
@@ -3549,6 +3923,8 @@ class MailReviewApp(App[None]):
 
     def _set_status(self, text: str) -> None:
         self.query_one("#status", Static).update(text)
+
+        self._refresh_shortcut_bar()
 
     def on_unmount(self) -> None:
         self._image_cache.clear()
