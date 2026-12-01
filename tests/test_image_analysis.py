@@ -131,7 +131,7 @@ def _shared(*, fail_calls: set[int] | None = None, invalid: str | None = None) -
 
 def test_service_uses_image_opt_in_structured_state_typed_bundle_and_propagates_metadata():
     shared = _shared()
-    service = ImageAnalysisService(jev_factory=_fake_factory(shared), preparer=_FakePreparer())
+    service = ImageAnalysisService(engine_factory=_fake_factory(shared), preparer=_FakePreparer())
 
     report = service.analyze(_message(_image(1)))
 
@@ -180,7 +180,7 @@ def test_recommendation_policy_covers_all_paths_and_threshold_edges():
 def test_invalid_typed_result_and_non_finite_probability_skip_only_that_image():
     for invalid in ("role", "score", "probability"):
         shared = _shared(invalid=invalid)
-        service = ImageAnalysisService(jev_factory=_fake_factory(shared), preparer=_FakePreparer())
+        service = ImageAnalysisService(engine_factory=_fake_factory(shared), preparer=_FakePreparer())
         report = service.analyze(_message(_image(1)))
         assert report.analyzed == 0
         assert report.skipped == 1
@@ -191,7 +191,7 @@ def test_preparation_failure_api_failure_and_limits_are_isolated_and_bounded():
     shared = _shared(fail_calls={1})
     preparer = _FakePreparer(fail_indexes={2})
     service = ImageAnalysisService(
-        jev_factory=_fake_factory(shared),
+        engine_factory=_fake_factory(shared),
         preparer=preparer,
         max_embedded_images=2,
     )
@@ -216,7 +216,7 @@ def test_byte_limit_skips_without_preparing_or_calling_pyjev():
     shared = _shared()
     preparer = _FakePreparer()
     service = ImageAnalysisService(
-        jev_factory=_fake_factory(shared),
+        engine_factory=_fake_factory(shared),
         preparer=preparer,
         max_image_bytes=1,
     )
@@ -226,6 +226,7 @@ def test_byte_limit_skips_without_preparing_or_calling_pyjev():
     assert report.skipped_images[0].reason == "image exceeds local byte limit"
     assert preparer.calls == []
     assert shared["requests"] == []
+    assert shared["image_options"] == []
 
 
 def test_image_preparer_normalizes_dimensions_orientation_alpha_and_bounds():

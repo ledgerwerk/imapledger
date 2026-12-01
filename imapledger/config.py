@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import Enum
@@ -8,11 +9,6 @@ from pathlib import Path
 
 from ledgercore import AtomicWriteError, atomic_write_text
 from vaultconfig.secrets import DEFAULT_MIN_PASSPHRASE_LENGTH
-
-try:
-    import tomllib
-except ModuleNotFoundError:  # pragma: no cover - Python 3.10
-    import tomli as tomllib
 
 from .routing_actions import RuleAction
 

@@ -3,9 +3,10 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol, cast
+from typing import Literal, cast
 
 from .config import ActionKind, MessageAction
+from .jev_runtime import DecisionEvaluator, new_decision_engine
 from .message import MailMessage
 from .routing_actions import RuleAction
 from .routing_models import (
@@ -24,10 +25,6 @@ from .rules import MailRule, RuleError
 MIN_CANDIDATE_CONFIDENCE = 0.85
 MIN_GENERALIZATION_PROBABILITY = 0.90
 NONE_CANDIDATE_ID = "__none__"
-
-
-class JevEvaluator(Protocol):
-    def evaluate(self, decision: object, *, state: dict[str, object]) -> object: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,7 +156,7 @@ class MatcherProposal:
 
 
 def learn_matcher_proposal(
-    jev: JevEvaluator,
+    jev: DecisionEvaluator,
     *,
     message: MailMessage,
     target_rule: RoutingRule,
@@ -284,7 +281,7 @@ def learn_matcher_proposal(
 
 
 def learn_rule_proposal(
-    jev: JevEvaluator,
+    jev: DecisionEvaluator,
     *,
     message: MailMessage,
     candidates: tuple[RuleCandidate, ...],
@@ -369,14 +366,12 @@ def learn_existing_rule_proposal(
     candidates: tuple[RuleCandidate, ...],
     match_threshold: float,
     policy: LearningPolicy,
-    jev_factory: Callable[[], Any] | None = None,
+    jev_factory: Callable[[], DecisionEvaluator] | None = None,
 ) -> ExistingRuleProposal:
     if not rule_supports_learning(target_rule):
         raise RuleError("learning requires a Rule with a JEV fallback and a non-DELETE action")
     if jev_factory is None:
-        from pyjev import Jev
-
-        jev_factory = Jev
+        jev_factory = new_decision_engine
     if not candidates:
         return ExistingRuleProposal(None, None, None, None, "no-safe-candidate")
 

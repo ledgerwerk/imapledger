@@ -20,6 +20,10 @@ imapledger progress list
 
 Credential resolution defaults to hidden prompt authentication, and no password is stored in configuration. Use `imapledger auth set` to opt into OS keyring or encrypted-vault storage; see the [configuration guide](configuration.md) for setup and credential handling.
 
+## Semantic execution architecture
+
+imapledger uses PyJEV `DecisionEngine` as its semantic-execution boundary. The current provider is explicitly TypeSafe because embedded image analysis requires image-capable execution. Dynamic routing, result interpretation, classification thresholds, and learning policy remain owned by imapledger.
+
 ## Guides
 
 The configuration ledger stores readable snapshots in a dedicated existing IMAP folder. It is not a secret store. See the [configuration ledger guide](config-store.md) for bootstrap requirements and command workflows.

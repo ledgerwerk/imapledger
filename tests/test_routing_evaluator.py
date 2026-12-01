@@ -28,12 +28,15 @@ class FakeJev:
         self.failure = failure
         self.extra_key = extra_key
         self.calls: list[tuple[BundleDecision, dict[str, object]]] = []
+        self.entered = 0
+        self.exited = 0
 
     def __enter__(self):
+        self.entered += 1
         return self
 
     def __exit__(self, exc_type, exc, traceback):
-        return None
+        self.exited += 1
 
     def evaluate(self, decision: BundleDecision, *, state: dict[str, object]) -> BundleResult:
         self.calls.append((decision, state))
@@ -57,7 +60,27 @@ class FakeJev:
 def _install_jev(monkeypatch: pytest.MonkeyPatch, fake: FakeJev) -> None:
     import imapledger.routing_evaluator as evaluator_module
 
-    monkeypatch.setattr(evaluator_module, "Jev", lambda: fake)
+    monkeypatch.setattr(evaluator_module, "new_decision_engine", lambda: fake)
+
+
+def test_new_decision_engine_selects_typesafe_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    import imapledger.jev_runtime as runtime
+
+    calls = []
+
+    class FakeEngine:
+        def __init__(self, **kwargs):
+            calls.append(kwargs)
+
+    monkeypatch.setattr(runtime, "DecisionEngine", FakeEngine)
+
+    runtime.new_decision_engine()
+    runtime.new_decision_engine(images=True)
+
+    assert calls == [
+        {"provider": "typesafe", "images": False},
+        {"provider": "typesafe", "images": True},
+    ]
 
 
 def _message(uid: int = 77, *, x_spam_flag: str = "") -> MailMessage:
@@ -239,7 +262,7 @@ def test_matcher_fast_path_does_not_construct_jev(monkeypatch: pytest.MonkeyPatc
         constructions += 1
         raise AssertionError("JEV must not be constructed for a Matcher hit")
 
-    monkeypatch.setattr(evaluator_module, "Jev", forbidden_jev)
+    monkeypatch.setattr(evaluator_module, "new_decision_engine", forbidden_jev)
     matcher = RuleMatcher(
         "news-sender",
         True,
@@ -263,6 +286,21 @@ def test_matcher_fast_path_does_not_construct_jev(monkeypatch: pytest.MonkeyPatc
     assert plan.winner_matcher_id == "news-sender"
     assert plan.model is None
     assert plan.request_id is None
+
+
+def test_semantic_engine_is_created_lazily_reused_and_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeJev({_semantic_key("invoice"): 0.99})
+    _install_jev(monkeypatch, fake)
+
+    with SemanticRoutingEvaluator() as evaluator:
+        assert fake.entered == 0
+        first = evaluator.plan("INBOX.Archive", _message(), RuleSet((_semantic("invoice", "INBOX.Invoice"),)))
+        second = evaluator.plan("INBOX.Archive", _message(uid=78), RuleSet((_semantic("invoice", "INBOX.Invoice"),)))
+        assert fake.entered == 1
+
+    assert fake.exited == 1
+    assert len(fake.calls) == 2
+    assert first.winner_rule_id == second.winner_rule_id == "invoice"
 
 
 def test_global_matcher_tier_beats_higher_priority_semantic_rule(monkeypatch: pytest.MonkeyPatch) -> None:

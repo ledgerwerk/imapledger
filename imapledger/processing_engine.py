@@ -9,6 +9,7 @@ from typing import Any
 
 from .config import Settings
 from .evidence import MailboxContext
+from .jev_runtime import new_decision_engine
 from .learning_store import LearningDecision, LearningStore
 from .mailbox import MailboxItem, MailboxRunMetadata, PartialDeleteError, PartialMoveError, ProcessingMailbox
 from .message import MailMessage
@@ -296,12 +297,6 @@ def _learned_matcher_id(candidate: MatcherCandidate) -> str:
     return "learned-" + hashlib.sha256(encoded).hexdigest()[:8]
 
 
-def _new_jev() -> Any:
-    from pyjev import Jev
-
-    return Jev()
-
-
 class ProcessingEngine:
     def __init__(
         self,
@@ -322,7 +317,7 @@ class ProcessingEngine:
         self._learning_store = learning_store
         self._learning_db = learning_db
         self._rules_path = Path(rules_path) if rules_path is not None else None
-        self._learning_jev_factory = learning_jev_factory or _new_jev
+        self._learning_jev_factory = learning_jev_factory if learning_jev_factory is not None else new_decision_engine
 
     def _new_learning_state(self, folder: str, rule_scope: str | None) -> _LearningRunState | None:
         enabled_rules = self.rules.enabled_rules(folder)

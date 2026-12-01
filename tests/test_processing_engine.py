@@ -528,7 +528,7 @@ def test_learned_matcher_resolves_later_message_without_jev(tmp_path, monkeypatc
     progress_path = tmp_path / "progress.sqlite3"
     learning_path = tmp_path / "learning.sqlite3"
     monkeypatch.setattr("imapledger.processing_engine.SemanticRoutingEvaluator", SemanticRoutingEvaluator)
-    monkeypatch.setattr("imapledger.routing_evaluator.Jev", lambda: jev)
+    monkeypatch.setattr("imapledger.routing_evaluator.new_decision_engine", lambda: jev)
     first_engine = ProcessingEngine(
         settings=_settings(),
         rules=rules,
@@ -552,7 +552,7 @@ def test_learned_matcher_resolves_later_message_without_jev(tmp_path, monkeypatc
     def unexpected_jev():
         raise AssertionError("JEV must not be constructed after the learned Matcher hits")
 
-    monkeypatch.setattr("imapledger.routing_evaluator.Jev", unexpected_jev)
+    monkeypatch.setattr("imapledger.routing_evaluator.new_decision_engine", unexpected_jev)
     second_engine = ProcessingEngine(
         settings=_settings(),
         rules=learned_rules,

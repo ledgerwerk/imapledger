@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -10,11 +11,6 @@ from ledgercore import AtomicWriteError, atomic_write_text
 
 from .config import ActionKind, ConfigError, MessageAction, default_config_path
 from .evidence import normalize_domain
-
-try:
-    import tomllib
-except ModuleNotFoundError:  # pragma: no cover - Python 3.10
-    import tomli as tomllib
 
 if TYPE_CHECKING:
     from .message import MailMessage

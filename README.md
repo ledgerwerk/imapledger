@@ -25,6 +25,10 @@ python -m pip install -e '.[dev]'
 
 `setuptools_scm` derives the version from Git tags. There is intentionally no `src/` directory.
 
+## Runtime compatibility
+
+Python 3.11+ and PyJEV 0.2.x are required. imapledger uses PyJEV `DecisionEngine` for semantic execution and explicitly selects TypeSafe, which is currently required for embedded-image analysis.
+
 ## Configure
 
 Discover exact server-side folder names before using them as rule sources or move destinations:

@@ -15,13 +15,13 @@ from pyjev import (
     ChoiceDecision,
     ChoiceResult,
     Image,
-    Jev,
     NoulDecision,
     NoulResult,
     ScoreDecision,
     ScoreResult,
 )
 
+from .jev_runtime import DecisionEvaluator, new_decision_engine
 from .message import MailImage, MailMessage
 
 MAX_EMBEDDED_IMAGES = 6
@@ -177,13 +177,13 @@ class ImageAnalysisService:
     def __init__(
         self,
         *,
-        jev_factory: Callable[..., Any] = Jev,
+        engine_factory: Callable[..., DecisionEvaluator] = new_decision_engine,
         preparer: ImagePreparer | None = None,
         policy: ImageImportancePolicy | None = None,
         max_embedded_images: int = MAX_EMBEDDED_IMAGES,
         max_image_bytes: int = MAX_IMAGE_BYTES,
     ) -> None:
-        self._jev_factory = jev_factory
+        self._engine_factory = engine_factory
         if max_embedded_images < 0 or max_image_bytes < 1:
             raise ValueError("image analysis limits must be non-negative and byte limit positive")
         self._preparer = preparer or ImagePreparer(max_image_bytes=max_image_bytes)
@@ -278,8 +278,8 @@ class ImageAnalysisService:
             "email": {"subject": message.subject, "from": message.sender, "body": message.body},
             "image": Image(data),
         }
-        with self._jev_factory(images=True) as jev:
-            result = jev.evaluate(BundleDecision(name=f"{prefix}_assessment", questions=questions), state=state)
+        with self._engine_factory(images=True) as engine:
+            result = engine.evaluate(BundleDecision(name=f"{prefix}_assessment", questions=questions), state=state)
         return self._assessment(result, mail_image.index)
 
     def _assessment(self, result: Any, index: int) -> ImageAssessment:

@@ -371,7 +371,7 @@ def test_malformed_probability_distribution_is_rejected() -> None:
         )
 
 
-def test_existing_rule_learning_requires_semantic_fit_and_uses_only_supplied_matchers() -> None:
+def test_existing_rule_learning_requires_semantic_fit_and_uses_only_supplied_matchers(monkeypatch) -> None:
     message = _message(body="BODY MUST NOT BE INCLUDED")
     candidates = build_rule_candidates(message)
     target = RoutingRule(
@@ -382,6 +382,14 @@ def test_existing_rule_learning_requires_semantic_fit_and_uses_only_supplied_mat
         description="Delivery failure notices",
     )
     jev = FakeJev("from_address_exact")
+    factory_calls = 0
+
+    def engine_factory():
+        nonlocal factory_calls
+        factory_calls += 1
+        return jev
+
+    monkeypatch.setattr("imapledger.rule_learning.new_decision_engine", engine_factory)
 
     proposal = learn_existing_rule_proposal(
         message=message,
@@ -390,8 +398,8 @@ def test_existing_rule_learning_requires_semantic_fit_and_uses_only_supplied_mat
         candidates=candidates,
         match_threshold=0.90,
         policy=LearningPolicy(),
-        jev_factory=lambda: jev,
     )
+    assert factory_calls == 1
 
     decision, state = jev.calls[0]
     assert isinstance(decision, BundleDecision)

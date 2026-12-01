@@ -1,15 +1,15 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
 
-from pyjev import Jev
 from pyjev.decisions import BundleDecision, NoulDecision
 from pyjev.results import BundleResult, NoulResult
 
 from .evidence import MailboxContext, MessageEvidence, build_jev_state, build_message_evidence
+from .jev_runtime import DecisionEvaluator, new_decision_engine
 from .message import MailMessage
 from .routing_config import rules_fingerprint
 from .routing_models import (
@@ -38,13 +38,15 @@ class RoutingEvaluator:
         context: MailboxContext | None = None,
         config_store_folder: str | None = None,
         recipes: Mapping[str, RuleRecipe] | None = None,
+        engine_factory: Callable[..., DecisionEvaluator] | None = None,
     ) -> None:
         self._context = context or MailboxContext()
         self._config_store_folder = config_store_folder
         self._recipes = dict(recipes or {})
         if config is not None and "spam" not in self._recipes:
             self._recipes["spam"] = SpamRecipe(decision_path=config)
-        self._jev: Jev | None = None
+        self._engine_factory = engine_factory if engine_factory is not None else new_decision_engine
+        self._engine: DecisionEvaluator | None = None
         self._open = False
 
     def __enter__(self) -> RoutingEvaluator:
@@ -52,18 +54,18 @@ class RoutingEvaluator:
         return self
 
     def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
-        jev = self._jev
-        self._jev = None
+        engine = self._engine
+        self._engine = None
         self._open = False
-        if jev is not None:
-            jev.__exit__(exc_type, exc, tb)
+        if engine is not None:
+            engine.__exit__(exc_type, exc, tb)
 
-    def _jev_client(self) -> Jev:
-        if self._jev is None:
-            jev = Jev()
-            jev.__enter__()
-            self._jev = jev
-        return self._jev
+    def _decision_engine(self) -> DecisionEvaluator:
+        if self._engine is None:
+            engine = self._engine_factory()
+            engine.__enter__()
+            self._engine = engine
+        return self._engine
 
     def fingerprint(self, rules: RuleSet) -> str:
         return rules_fingerprint(rules)
@@ -172,7 +174,7 @@ class RoutingEvaluator:
                 trusted_provider_headers=rules.evidence.trusted_provider_headers,
             )
             try:
-                result = self._jev_client().evaluate(
+                result = self._decision_engine().evaluate(
                     BundleDecision(name="imapledger-routing", questions=questions),
                     state=build_jev_state(evidence, message),
                 )
