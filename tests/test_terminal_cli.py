@@ -9,7 +9,7 @@ import imapledger.tui.app as tui_app
 from imapledger import cli
 
 
-def test_ui_prompt_toolkit_flag_selects_new_frontend(monkeypatch, tmp_path: Path) -> None:
+def test_ui_defaults_to_prompt_toolkit(monkeypatch, tmp_path: Path) -> None:
     config = tmp_path / "custom.toml"
     terminal_paths: list[Path] = []
     textual_paths: list[Path] = []
@@ -18,7 +18,7 @@ def test_ui_prompt_toolkit_flag_selects_new_frontend(monkeypatch, tmp_path: Path
 
     result = CliRunner().invoke(
         cli.app,
-        ["ui", "--config", str(config), "--prompt-toolkit"],
+        ["ui", "--config", str(config)],
     )
 
     assert result.exit_code == 0, result.output
@@ -26,14 +26,14 @@ def test_ui_prompt_toolkit_flag_selects_new_frontend(monkeypatch, tmp_path: Path
     assert textual_paths == []
 
 
-def test_ui_without_prompt_toolkit_flag_keeps_textual_frontend(monkeypatch, tmp_path: Path) -> None:
+def test_ui_textual_flag_keeps_legacy_frontend(monkeypatch, tmp_path: Path) -> None:
     config = tmp_path / "custom.toml"
     terminal_paths: list[Path] = []
     textual_paths: list[Path] = []
     monkeypatch.setattr(terminal_app, "run", terminal_paths.append)
     monkeypatch.setattr(tui_app, "run", textual_paths.append)
 
-    result = CliRunner().invoke(cli.app, ["ui", "--config", str(config)])
+    result = CliRunner().invoke(cli.app, ["ui", "--config", str(config), "--textual"])
 
     assert result.exit_code == 0, result.output
     assert terminal_paths == []

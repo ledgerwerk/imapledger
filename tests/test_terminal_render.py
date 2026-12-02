@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 from prompt_toolkit.utils import get_cwidth
 
 from imapledger.mail_service import MessageDetail
@@ -9,7 +11,7 @@ from imapledger.terminal.components.help import help_fragments
 from imapledger.terminal.components.list_view import folder_rows, message_rows
 from imapledger.terminal.render import workspace_header
 from imapledger.terminal.sanitize import terminal_safe, truncate_display_width
-from imapledger.terminal.state import MailPanel, WorkbenchState
+from imapledger.terminal.state import MailPanel, WorkbenchState, Workspace
 
 
 def test_terminal_safe_removes_ansi_strings_and_controls() -> None:
@@ -96,3 +98,26 @@ def test_help_explains_explicit_analysis_and_destructive_confirmation() -> None:
     assert "DELETE requires d authorization followed by y confirmation" in rendered
     assert "I prompts before fetching remote images" in rendered
     assert "informational only" in rendered
+
+
+def test_mail_header_keeps_connection_state_visible() -> None:
+    disconnected = WorkbenchState(connection_status="NO_CONFIG")
+    narrow = "".join(text for _, text in workspace_header(disconnected, width=50))
+    wide = "".join(text for _, text in workspace_header(disconnected, width=100))
+    vault = WorkbenchState(
+        connection_status="DISCONNECTED",
+        system_info=SimpleNamespace(auth_source="vault"),
+    )
+    vault_header = "".join(text for _, text in workspace_header(vault, width=100))
+
+    assert "NO CONFIG" in narrow
+    assert "5/e setup" in wide
+    assert "vault locked" in vault_header and "s connect" in vault_header
+
+
+def test_rules_footer_hints_follow_the_focused_panel() -> None:
+    state = WorkbenchState(workspace=Workspace.RULES, rules_panel="detail")
+    rendered = "".join(text for _, text in footer_fragments(state, width=120))
+
+    assert "Scroll detail down" in rendered
+    assert "Next rule item" not in rendered

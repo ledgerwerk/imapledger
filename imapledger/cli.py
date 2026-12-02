@@ -1985,20 +1985,15 @@ def mail_classify(
 
 
 @app.command("ui")
-@app.command("ui")
 def ui(
     config: Path = typer.Option(default_config_path(), "--config", help="Configuration file"),  # noqa: B008
-    prompt_toolkit: bool = typer.Option(
-        False,
-        "--prompt-toolkit",
-        help="Launch the prompt_toolkit terminal frontend.",
-    ),
+    textual: bool = typer.Option(False, "--textual", help="Launch the legacy Textual frontend for parity testing."),
 ) -> None:
     """Launch the interactive terminal mail review console."""
-    if prompt_toolkit:
-        from .terminal.app import run
-    else:
+    if textual:
         from .tui.app import run
+    else:
+        from .terminal.app import run
 
     run(config)
 

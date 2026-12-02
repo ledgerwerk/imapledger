@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -8,6 +9,7 @@ from typing import Any
 from ..config import AuthSource, ConfigError, Settings, load_settings
 from ..credentials import CredentialError, CredentialStatus, credential_status, resolve_credential
 from ..mail_service import MailService
+from ..progress_store import account_identity_key
 from ..routing_action_service import RoutingActionService
 from ..routing_analysis_service import RoutingAnalysisService
 from ..routing_config import RoutingConfigError, load_routing_rules, routing_rules_path_for_config
@@ -24,12 +26,23 @@ class SessionState(str, Enum):
     CONNECTED = "CONNECTED"
 
 
+@dataclass(frozen=True, slots=True)
+class SessionSnapshot:
+    status: SessionState
+    account_key: str
+    settings: Settings | None = field(repr=False)
+    routing_rules: RoutingRuleSet
+    rules_error_type: str | None
+    rule_service_available: bool
+    config_store_folder: str | None
+
+
 class SessionError(RuntimeError):
     pass
 
 
 class AppSession:
-    """Own local settings and the connected services for one TUI session."""
+    """Own local settings and connected services for one interactive application session."""
 
     def __init__(
         self,
@@ -64,6 +77,19 @@ class AppSession:
         self.error_message: str | None = None
         self.rules_error_type: str | None = None
         self._password = ""
+
+    def snapshot(self) -> SessionSnapshot:
+        settings = self.settings
+        config_store = getattr(settings, "config_store", None)
+        return SessionSnapshot(
+            status=self.status,
+            account_key=account_identity_key(settings) if settings is not None else "",
+            settings=settings,
+            routing_rules=self.routing_rules,
+            rules_error_type=self.rules_error_type,
+            rule_service_available=self.routing_rule_service is not None,
+            config_store_folder=getattr(config_store, "folder", None),
+        )
 
     @property
     def connected(self) -> bool:
@@ -120,6 +146,7 @@ class AppSession:
                 self.status = SessionState.CREDENTIAL_MISSING
                 self.credential_summary = self.credential.reason or "credential not available"
                 return self.status
+            self.status = SessionState.DISCONNECTED
             self.credential_summary = f"configured ({self.credential.backend_name or 'OS keyring'})"
         elif self.credential.available is False:
             self.status = SessionState.CREDENTIAL_MISSING

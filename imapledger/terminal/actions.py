@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from .jobs import JobState, selected_job_item
 from .state import ConfirmOverlay, MailPanel, UiMode, WorkbenchState, Workspace
@@ -17,6 +17,15 @@ class ActionSpec:
     priority: int = 50
     panels: frozenset[MailPanel] | None = None
     views: frozenset[str] | None = None
+
+    operation_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ActionResolution:
+    spec: ActionSpec
+    enabled: bool
+    reason: str | None = None
 
 
 ACTION_SPECS = (
@@ -129,7 +138,7 @@ ACTION_SPECS = (
         priority=10,
     ),
     ActionSpec("system.setup", ("e", "enter"), "Set up or edit connection", "System", Workspace.SYSTEM, priority=10),
-    ActionSpec("system.connect", ("c",), "Connect to IMAP", "System", Workspace.SYSTEM, priority=10),
+    ActionSpec("system.connect", ("s",), "Connect to IMAP", "System", priority=10),
     ActionSpec("system.disconnect", ("d",), "Disconnect from IMAP", "System", Workspace.SYSTEM, priority=10),
     ActionSpec("system.doctor", ("D",), "Run Doctor", "System", Workspace.SYSTEM, priority=10),
     ActionSpec("system.credentials.set", ("k",), "Set or replace credential", "System", Workspace.SYSTEM, priority=10),
@@ -159,8 +168,96 @@ ACTION_SPECS = (
         Workspace.MAIL,
         panels=frozenset({MailPanel.FOLDERS}),
     ),
-    ActionSpec("rules.next", ("j", "down"), "Next rule item", "Rules", Workspace.RULES, priority=1),
-    ActionSpec("rules.previous", ("k", "up"), "Previous rule item", "Rules", Workspace.RULES, priority=1),
+    ActionSpec(
+        "rules.next",
+        ("j", "down"),
+        "Next rule item",
+        "Rules",
+        Workspace.RULES,
+        priority=1,
+        views=frozenset({"list", "matchers", "recipes", "history"}),
+    ),
+    ActionSpec(
+        "rules.previous",
+        ("k", "up"),
+        "Previous rule item",
+        "Rules",
+        Workspace.RULES,
+        priority=1,
+        views=frozenset({"list", "matchers", "recipes", "history"}),
+    ),
+    ActionSpec(
+        "rules.detail.down",
+        ("j", "down"),
+        "Scroll detail down",
+        "Rules",
+        Workspace.RULES,
+        priority=1,
+        views=frozenset({"detail-pane", "detail", "learning-preview", "migration", "test", "toml"}),
+    ),
+    ActionSpec(
+        "rules.detail.up",
+        ("k", "up"),
+        "Scroll detail up",
+        "Rules",
+        Workspace.RULES,
+        priority=1,
+        views=frozenset({"detail-pane", "detail", "learning-preview", "migration", "test", "toml"}),
+    ),
+    ActionSpec(
+        "rules.detail.page-down",
+        ("pagedown",),
+        "Scroll detail one page down",
+        "Rules",
+        Workspace.RULES,
+        priority=2,
+        views=frozenset({"detail-pane", "detail", "learning-preview", "migration", "test", "toml"}),
+    ),
+    ActionSpec(
+        "rules.detail.page-up",
+        ("pageup",),
+        "Scroll detail one page up",
+        "Rules",
+        Workspace.RULES,
+        priority=2,
+        views=frozenset({"detail-pane", "detail", "learning-preview", "migration", "test", "toml"}),
+    ),
+    ActionSpec(
+        "rules.detail.top",
+        ("g", "home"),
+        "Top of Rules detail",
+        "Rules",
+        Workspace.RULES,
+        priority=1,
+        views=frozenset({"detail-pane", "detail", "learning-preview", "migration", "test", "toml"}),
+    ),
+    ActionSpec(
+        "rules.detail.bottom",
+        ("G", "end"),
+        "Bottom of Rules detail",
+        "Rules",
+        Workspace.RULES,
+        priority=1,
+        views=frozenset({"detail-pane", "detail", "learning-preview", "migration", "test", "toml"}),
+    ),
+    ActionSpec(
+        "rules.panel.next",
+        ("tab", "right"),
+        "Focus Rules detail",
+        "Navigation",
+        Workspace.RULES,
+        priority=5,
+        views=frozenset({"list", "matchers", "recipes", "history"}),
+    ),
+    ActionSpec(
+        "rules.panel.previous",
+        ("s-tab", "left"),
+        "Focus Rules list",
+        "Navigation",
+        Workspace.RULES,
+        priority=5,
+        views=frozenset({"detail-pane"}),
+    ),
     ActionSpec("rules.new", ("n",), "New rule", "Rules", Workspace.RULES, priority=10, views=frozenset({"list"})),
     ActionSpec("rules.edit", ("e",), "Edit rule", "Rules", Workspace.RULES, priority=10, views=frozenset({"list"})),
     ActionSpec(
@@ -344,8 +441,8 @@ ACTION_SPECS = (
     ActionSpec("global.refresh", ("r",), "Refresh", "Global", Workspace.MAIL, priority=30),
     ActionSpec("global.quit", ("q",), "Quit", "Global", priority=22),
     ActionSpec("global.close", ("escape",), "Close or cancel", "Global", modes=frozenset(UiMode)),
-    ActionSpec("panel.next", ("tab", "right", "L"), "Next panel", "Navigation", priority=5),
-    ActionSpec("panel.previous", ("s-tab", "left", "H"), "Previous panel", "Navigation", priority=5),
+    ActionSpec("panel.next", ("tab", "right", "L"), "Next panel", "Navigation", Workspace.MAIL, priority=5),
+    ActionSpec("panel.previous", ("s-tab", "left", "H"), "Previous panel", "Navigation", Workspace.MAIL, priority=5),
     ActionSpec(
         "mail.detail.scroll-down",
         ("j", "down"),
@@ -590,8 +687,8 @@ ACTION_SPECS = (
     ActionSpec("overlay.next", ("j", "down"), "Next choice", "Overlay", modes=frozenset({UiMode.MENU})),
     ActionSpec("overlay.previous", ("k", "up"), "Previous choice", "Overlay", modes=frozenset({UiMode.MENU})),
     ActionSpec("overlay.select", ("enter",), "Select choice", "Overlay", modes=frozenset({UiMode.MENU})),
-    ActionSpec("palette.next", ("j", "down"), "Next command", "Palette", modes=frozenset({UiMode.SEARCH})),
-    ActionSpec("palette.previous", ("k", "up"), "Previous command", "Palette", modes=frozenset({UiMode.SEARCH})),
+    ActionSpec("palette.next", ("down", "c-n"), "Next command", "Palette", modes=frozenset({UiMode.SEARCH})),
+    ActionSpec("palette.previous", ("up", "c-p"), "Previous command", "Palette", modes=frozenset({UiMode.SEARCH})),
     ActionSpec("palette.select", ("enter",), "Run command", "Palette", modes=frozenset({UiMode.SEARCH})),
     ActionSpec("confirm.yes", ("y",), "Confirm", "Confirmation", modes=frozenset({UiMode.CONFIRM})),
     ActionSpec(
@@ -605,8 +702,62 @@ ACTION_SPECS = (
     ActionSpec("editor.submit", ("enter",), "Save", "Editing", modes=frozenset({UiMode.EDIT})),
     ActionSpec("editor.save", ("c-s",), "Save", "Editing", modes=frozenset({UiMode.EDIT})),
 )
+_OPERATION_LINKS = {
+    "system.setup": "init",
+    "system.effective-config": "config.show",
+    "system.doctor": "doctor",
+    "workspace.mail": "folders",
+    "mail.explain": "explain",
+    "list.next": "mail.list",
+    "workspace.system": "auth.status",
+    "system.credentials.set": "auth.set",
+    "system.credentials.delete": "auth.delete",
+    "system.vault.passphrase": "auth.change_passphrase",
+    "mail.preview-rules": "rule.preview",
+    "mail.rule-run": "rule.apply",
+    "mail.evaluate": "rule.evaluate",
+    "rules.migrate": "rule.migrate",
+    "workspace.rules": "rule.list",
+    "rules.select": "rule.show",
+    "rules.new": "rule.add",
+    "rules.edit": "rule.edit",
+    "rules.move-down": "rule.move",
+    "rules.remove": "rule.remove",
+    "mail.learn": "rule.learn",
+    "rules.learning-history": "rule.learning",
+    "rules.test": "rule.test",
+    "workspace.jobs": "progress.list",
+    "jobs.select": "progress.show",
+    "jobs.errors": "progress.errors",
+    "jobs.reset": "progress.reset",
+    "mail.open": "mail.show",
+    "workspace.config-ledger": "config_ledger.list",
+    "config.versions": "config_ledger.versions",
+    "config.push": "config_ledger.push",
+    "config.pull": "config_ledger.pull",
+    "config.diff": "config_ledger.diff",
+    "config.cat": "config_ledger.cat",
+}
+ACTION_SPECS = tuple(replace(spec, operation_id=_OPERATION_LINKS.get(spec.id)) for spec in ACTION_SPECS)
 
 _ACTION_BY_ID = {spec.id: spec for spec in ACTION_SPECS}
+
+
+def active_rule_job(state: WorkbenchState) -> bool:
+    return any(job.status in {"running", "stop-requested"} for job in state.jobs)
+
+
+_SESSION_ACTIONS = frozenset(
+    {
+        "system.connect",
+        "system.disconnect",
+        "system.reload",
+        "system.setup",
+        "system.credentials.set",
+        "system.credentials.delete",
+        "system.vault.passphrase",
+    }
+)
 
 
 def action_for_key(key: str, state: WorkbenchState) -> ActionSpec | None:
@@ -648,19 +799,71 @@ def action_for_key(key: str, state: WorkbenchState) -> ActionSpec | None:
         if key == "escape":
             return _ACTION_BY_ID["global.close"]
         return next((spec for spec in ACTION_SPECS if key in spec.keys and UiMode.SEARCH in spec.modes), None)
-    return next(
-        (
-            spec
-            for spec in ACTION_SPECS
-            if key in spec.keys
-            and state.mode in spec.modes
-            and spec.workspace in (None, state.workspace)
-            and (spec.panels is None or state.mail_panel in spec.panels)
-            and (spec.views is None or _state_view(state) in spec.views)
-            and _job_action_available(spec, state)
-        ),
-        None,
+    candidates = (
+        spec
+        for spec in ACTION_SPECS
+        if key in spec.keys
+        and state.mode in spec.modes
+        and spec.workspace in (None, state.workspace)
+        and (spec.panels is None or state.mail_panel in spec.panels)
+        and (spec.views is None or _state_view(state) in spec.views)
     )
+    return min(candidates, key=lambda spec: (spec.workspace is None, spec.panels is None, spec.priority), default=None)
+
+
+def action_availability(spec: ActionSpec, state: WorkbenchState) -> ActionResolution:
+    if active_rule_job(state) and (spec.id in _SESSION_ACTIONS or spec.id == "global.quit"):
+        return ActionResolution(spec, False, "A rule job is still running. Press 3 to open Jobs, then s to stop it.")
+    mailbox_busy = state.folder_mutation_running or state.action_running or active_rule_job(state)
+    if mailbox_busy and spec.id in {"mail.folder.create", "mail.folder.rename", "mail.folder.delete", "mail.apply"}:
+        return ActionResolution(spec, False, "A mailbox mutation or rule job is already running.")
+    if (state.folder_mutation_running or state.action_running) and (
+        spec.id in _SESSION_ACTIONS or spec.id == "global.quit"
+    ):
+        return ActionResolution(spec, False, "A mailbox mutation is still running.")
+    if state.config_ledger_mutation_running and (spec.id in _SESSION_ACTIONS or spec.id == "global.quit"):
+        return ActionResolution(spec, False, "A Config Ledger mutation is still running.")
+    if state.config_ledger_mutation_running and spec.id in {"config.push", "config.pull"}:
+        return ActionResolution(spec, False, "A Config Ledger mutation is already running.")
+    if state.system_operation_running and spec.id in {
+        "mail.folder.create",
+        "mail.folder.rename",
+        "mail.folder.delete",
+        "mail.apply",
+        "mail.rule-run",
+        "mail.preview-rules",
+    }:
+        return ActionResolution(spec, False, "A session operation is still running.")
+    if not _job_action_available(spec, state):
+        reason = "Selected job is not running." if spec.id == "jobs.stop" else "Action is unavailable in this state."
+        return ActionResolution(spec, False, reason)
+    if spec.id == "system.connect":
+        if state.connection_status == "CONNECTED":
+            return ActionResolution(spec, False, "Already connected.")
+        if state.connection_status == "CREDENTIAL_MISSING":
+            return ActionResolution(spec, False, "Credential missing. Press 5 then k to configure stored credentials.")
+        if state.connection_status != "DISCONNECTED" or not getattr(state.system_info, "host", ""):
+            return ActionResolution(spec, False, "Connection unavailable. Press 5 then e to configure IMAP.")
+        if state.system_operation_running:
+            return ActionResolution(spec, False, "A System operation is already running.")
+    if spec.id == "system.disconnect" and state.connection_status != "CONNECTED":
+        return ActionResolution(spec, False, "Already disconnected.")
+    if spec.id == "mail.evaluate" and state.opened_message is None:
+        return ActionResolution(spec, False, "Open a message before evaluating rules.")
+    if spec.id == "mail.apply":
+        from .selectors import apply_unavailable_reason
+
+        reason = apply_unavailable_reason(state)
+        if reason:
+            return ActionResolution(spec, False, reason)
+    if spec.id.startswith("mail.folder.") and state.connection_status != "CONNECTED":
+        return ActionResolution(spec, False, "Connect to IMAP before changing folders.")
+    return ActionResolution(spec, True)
+
+
+def resolve_key(key: str, state: WorkbenchState) -> ActionResolution | None:
+    spec = action_for_key(key, state)
+    return action_availability(spec, state) if spec is not None else None
 
 
 def action_spec(action_id: str) -> ActionSpec:
@@ -668,7 +871,15 @@ def action_spec(action_id: str) -> ActionSpec:
 
 
 def _state_view(state: WorkbenchState) -> str:
-    return state.jobs_view if state.workspace is Workspace.JOBS else state.rules_view
+    if state.workspace is Workspace.JOBS:
+        return state.jobs_view
+    if (
+        state.workspace is Workspace.RULES
+        and state.rules_view in {"list", "matchers", "recipes", "history"}
+        and state.rules_panel == "detail"
+    ):
+        return "detail-pane"
+    return state.rules_view
 
 
 def _selected_jobs_item(state: WorkbenchState) -> object | None:
@@ -715,7 +926,12 @@ def visible_actions(state: WorkbenchState) -> tuple[ActionSpec, ...]:
                 and UiMode.NORMAL in spec.modes
                 and (spec.panels is None or state.mail_panel in spec.panels)
                 and (spec.views is None or _state_view(state) in spec.views)
-                and _job_action_available(spec, state)
+                and any(
+                    (resolution := resolve_key(key, replace(state, mode=UiMode.NORMAL))) is not None
+                    and resolution.spec is spec
+                    and resolution.enabled
+                    for key in spec.keys
+                )
             ),
             key=lambda spec: spec.priority,
         )

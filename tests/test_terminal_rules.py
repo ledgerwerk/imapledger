@@ -144,6 +144,7 @@ def test_rule_mutation_result_refreshes_rules_and_invalidates_old_evaluation() -
         evaluation=object(),
         evaluation_ref=MessageRef("account-hash", "INBOX", 42, 17),
         evaluation_generation=4,
+        rules_scroll=5,
     )
     started = reduce(state, "rules.toggle")
     request = started.effects[0].payload
@@ -162,6 +163,7 @@ def test_rule_mutation_result_refreshes_rules_and_invalidates_old_evaluation() -
     assert completed.state.evaluation is None
     assert completed.state.evaluation_ref is None
     assert not completed.state.rule_operation_running
+    assert completed.state.rules_scroll == 0
     assert completed.state.status == "Rule primary disabled."
 
 
@@ -313,3 +315,58 @@ def test_learning_starts_from_opened_message_and_saving_is_explicit() -> None:
     stale_save = reduce(changed_message, "rules.learning.save")
     assert stale_save.effects == ()
     assert "example message changed" in stale_save.state.status
+
+
+def test_rules_detail_panel_scrolls_without_changing_list_selection() -> None:
+    from imapledger.terminal.components.rules_view import rules_detail_rows
+
+    definition = "\n".join(f"definition line {index}" for index in range(30))
+    rules = RuleSet((replace(_rule(), description=definition, definition=definition),))
+    state = _rules_state(rules=rules, view="list")
+    focused = reduce(state, "rules.panel.next").state
+    assert action_for_key("j", focused).id == "rules.detail.down"
+    moved = reduce(focused, "rules.detail.down").state
+    assert moved.rule_index == focused.rule_index and moved.rules_scroll == 1
+    first_page = rules_detail_rows(focused, width=80, visible_lines=5)
+    second_page = rules_detail_rows(moved, width=80, visible_lines=5)
+    assert first_page != second_page
+    assert action_for_key("G", moved).id == "rules.detail.bottom"
+    bottom = reduce(moved, "rules.detail.bottom").state
+    all_rows = rules_detail_rows(replace(moved, rules_scroll=0), width=80, visible_lines=100)
+    assert rules_detail_rows(bottom, width=80, visible_lines=5) == all_rows[-5:]
+    reset = reduce(moved, "rules.select").state
+    assert reset.rules_scroll == 0
+
+
+def test_rules_list_navigation_remains_selection_and_tab_focuses_detail() -> None:
+    rules = RuleSet((_rule("one"), _rule("two")))
+    state = replace(_rules_state(rules=rules), rules_scroll=4)
+    assert action_for_key("j", state).id == "rules.next"
+    moved = reduce(state, "rules.next").state
+    assert moved.rule_index == 1
+    assert moved.rules_scroll == 0
+    focused = reduce(moved, "rules.panel.next").state
+    assert action_for_key("j", focused).id == "rules.detail.down"
+    returned = reduce(focused, "rules.panel.previous").state
+    assert action_for_key("j", returned).id == "rules.next"
+
+
+def test_matcher_selection_stays_visible_and_detail_focus_scrolls() -> None:
+    from imapledger.terminal.components.rules_view import rules_detail_rows
+
+    matchers = tuple(
+        RuleMatcher(
+            f"matcher-{index}",
+            True,
+            MatcherOrigin.MANUAL,
+            RuleMatch(from_address=f"sender-{index}@example.org"),
+        )
+        for index in range(30)
+    )
+    rules = RuleSet((_rule(matchers=matchers),))
+    state = replace(_rules_state(rules=rules, view="matchers"), matcher_index=29)
+    rendered = "".join(text for _, text in rules_detail_rows(state, width=80, visible_lines=5))
+
+    assert "matcher-29" in rendered
+    focused = reduce(state, "rules.panel.next").state
+    assert action_for_key("j", focused).id == "rules.detail.down"

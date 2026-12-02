@@ -20,7 +20,7 @@ from ..application.folders import FolderManagementOperation
 from ..application.session import AppSession
 from ..mailbox import MessageSort
 from ..progress_store import account_identity_key
-from .actions import ACTION_SPECS, action_for_key
+from .actions import ACTION_SPECS, action_for_key, resolve_key
 from .components.command_palette import matching_actions
 from .components.config_ledger_view import config_ledger_rows
 from .components.confirm import confirm_fragments
@@ -133,25 +133,25 @@ class TerminalRuntime:
         self.image_analysis_service = image_analysis_service
         self.remote_image_loader = remote_image_loader
         self._initial_width = output.get_size().columns if output is not None else 80
-        settings = session.settings
-        account_key = account_identity_key(settings) if settings is not None else ""
-        config_store = getattr(settings, "config_store", None)
+        snapshot = session.snapshot()
         self.state = replace(
-            initial_state(session.status.value, account_key=account_key),
-            routing_rules=session.routing_rules,
-            rules_error=session.rules_error_type,
-            config_store_folder=getattr(config_store, "folder", None),
-            rule_service_available=session.routing_rule_service is not None,
+            initial_state(snapshot.status.value, account_key=snapshot.account_key),
+            routing_rules=snapshot.routing_rules,
+            rules_error=snapshot.rules_error_type,
+            config_store_folder=snapshot.config_store_folder,
+            rule_service_available=snapshot.rule_service_available,
             system_info=system_info(session),
         )
         self.actions = ACTION_SPECS
+        self._credential_wizard_secrets: dict[str, str] = {}
+        self._vault_wizard_secrets: dict[str, str] = {}
         self._query_buffer = Buffer(history=None, multiline=False, on_text_changed=self._buffer_changed)
         self._editor_buffer = Buffer(history=None, multiline=True, on_text_changed=self._buffer_changed)
         self._query_control = BufferControl(self._query_buffer, focusable=True)
         self._query_window = Window(self._query_control, height=1)
         self._editor_control = BufferControl(self._editor_buffer, focusable=True)
         self._editor_window = Window(self._editor_control, height=Dimension(min=1, max=6))
-        self._secret_buffer = Buffer(history=None, multiline=True, on_text_changed=self._buffer_changed)
+        self._secret_buffer = Buffer(history=None, multiline=False, on_text_changed=self._buffer_changed)
         self._secret_control = BufferControl(
             self._secret_buffer,
             input_processors=[PasswordProcessor()],
@@ -231,6 +231,12 @@ class TerminalRuntime:
         )
 
     def _buffer_changed(self, _buffer: Buffer) -> None:
+        if (
+            hasattr(self, "_query_buffer")
+            and _buffer is self._query_buffer
+            and isinstance(self.state.overlay, PaletteOverlay)
+        ):
+            self.state = replace(self.state, overlay=replace(self.state.overlay, selected_index=0))
         if hasattr(self, "application"):
             self.application.invalidate()
 
@@ -273,12 +279,16 @@ class TerminalRuntime:
     def _rules_list_rows(self):
         width = self._terminal_width()
         panel_width = width // 2 if width >= 100 else width
-        return rule_list_rows(self.state, width=max(panel_width, 10), focused=True)
+        return rule_list_rows(self.state, width=max(panel_width, 10), focused=self.state.rules_panel == "list")
 
     def _rules_detail_rows(self):
         width = self._terminal_width()
         panel_width = width // 2 if width >= 100 else width
-        return rules_detail_rows(self.state, width=max(panel_width, 10))
+        return rules_detail_rows(
+            self.state,
+            width=max(panel_width, 10),
+            visible_lines=max(self._terminal_height() - 6, 1),
+        )
 
     def _jobs_rows(self):
         return jobs_rows(self.state, width=max(self._terminal_width(), 10))
@@ -303,7 +313,11 @@ class TerminalRuntime:
 
     def _normal_focus(self):
         if self.state.workspace is Workspace.RULES:
-            return self._rules_list_window if self.state.rules_view == "list" else self._rules_detail_window
+            return (
+                self._rules_detail_window
+                if self.state.rules_view != "list" or self.state.rules_panel == "detail"
+                else self._rules_list_window
+            )
         if self.state.workspace is Workspace.JOBS:
             return self._jobs_window
         if self.state.workspace is not Workspace.MAIL:
@@ -332,14 +346,19 @@ class TerminalRuntime:
 
     def _handler_for(self, key: str):
         def handle(event) -> None:
-            spec = action_for_key(key, self.state)
-            if spec is None:
+            resolution = resolve_key(key, self.state)
+            if resolution is None:
                 return
+            if not resolution.enabled:
+                self.state = replace(self.state, status=resolution.reason or "Action is unavailable.")
+                self.application.invalidate()
+                return
+            spec = resolution.spec
             if spec.id == "palette.select":
                 self._select_palette_action()
                 return
             if spec.id == "editor.submit":
-                self._dispatch_action(spec.id, self._active_editor_text())
+                self._submit_editor()
                 return
             if spec.id == "editor.save":
                 self._dispatch_action("editor.submit", self._active_editor_text())
@@ -349,6 +368,8 @@ class TerminalRuntime:
                 "mail.detail.page-down",
                 "list.page-up",
                 "list.page-down",
+                "rules.detail.page-down",
+                "rules.detail.page-up",
             }:
                 self._dispatch_action(spec.id, max(1, self._terminal_height() - 3))
                 return
@@ -362,8 +383,116 @@ class TerminalRuntime:
             return self._secret_buffer.text
         return self._editor_buffer.text
 
+    def _submit_editor(self) -> None:
+        overlay = self.state.overlay
+        value = self._active_editor_text()
+        if isinstance(overlay, EditorOverlay) and overlay.secret:
+            self._secret_buffer.text = ""
+        if isinstance(overlay, EditorOverlay) and overlay.kind == "system.credentials.wizard":
+            self._advance_credential_wizard(overlay, value)
+            return
+        if isinstance(overlay, EditorOverlay) and overlay.kind == "system.vault.wizard":
+            self._advance_vault_wizard(overlay, value)
+            return
+        self._dispatch_action("editor.submit", value)
+
+    def _wizard_field(self, kind: str, target: str, label: str, *, secret: bool) -> None:
+        title = "Credential setup" if kind == "system.credentials.wizard" else "Change vault passphrase"
+        overlay = EditorOverlay(kind, title, secret=secret, target=target, field_label=label)
+        self.state = replace(self.state, mode=UiMode.EDIT, overlay=overlay, status="")
+        if secret:
+            self._secret_buffer.text = ""
+            self._editor_buffer.text = ""
+            self.application.layout.focus(self._secret_window)
+        else:
+            self._editor_buffer.text = ""
+            self._secret_buffer.text = ""
+            self.application.layout.focus(self._editor_window)
+        self.application.invalidate()
+
+    def _advance_credential_wizard(self, overlay: EditorOverlay, value: str) -> None:
+        step, storage = (overlay.target or "password:auto").split(":", 1)
+        if step == "password":
+            if not value:
+                self.state = replace(self.state, status="IMAP password must not be empty.")
+                return
+            self._credential_wizard_secrets["password"] = value
+            if storage == "vault":
+                self._wizard_field("system.credentials.wizard", "passphrase:vault", "Vault passphrase", secret=True)
+            else:
+                self._wizard_field(
+                    "system.credentials.wizard", f"replace:{storage}", "Replace existing credential? y/N", secret=False
+                )
+        elif step == "passphrase":
+            minimum = getattr(self.state.system_info, "vault_min_passphrase_length", 1)
+            if len(value) < minimum:
+                self._credential_wizard_secrets.clear()
+                self._wizard_field("system.credentials.wizard", f"password:{storage}", "IMAP password", secret=True)
+                self.state = replace(self.state, status="Vault passphrase is too short. Start credential setup again.")
+                return
+            self._credential_wizard_secrets["passphrase"] = value
+            self._wizard_field(
+                "system.credentials.wizard", "confirmation:vault", "Confirm vault passphrase", secret=True
+            )
+        elif step == "confirmation":
+            if value != self._credential_wizard_secrets.get("passphrase"):
+                self._credential_wizard_secrets.clear()
+                self._wizard_field("system.credentials.wizard", f"password:{storage}", "IMAP password", secret=True)
+                self.state = replace(
+                    self.state, status="Vault passphrases did not match. Start credential setup again."
+                )
+                return
+            self._wizard_field(
+                "system.credentials.wizard", f"replace:{storage}", "Replace existing credential? y/N", secret=False
+            )
+        else:
+            if value.strip().casefold() not in {"", "y", "yes", "n", "no"}:
+                self.state = replace(self.state, status="Answer y or n, or press Enter for no.")
+                return
+            from .system import CredentialSetRequest
+
+            request = CredentialSetRequest(
+                storage,
+                self._credential_wizard_secrets.pop("password"),
+                self._credential_wizard_secrets.pop("passphrase", None),
+                value.strip().casefold() in {"y", "yes"},
+            )
+            self._credential_wizard_secrets.clear()
+            self._dispatch_action("system.credentials.wizard.complete", request)
+
+    def _advance_vault_wizard(self, overlay: EditorOverlay, value: str) -> None:
+        step = overlay.target or "current"
+        if not value:
+            self.state = replace(self.state, status=f"{overlay.field_label} must not be empty.")
+            return
+        if step == "current":
+            self._vault_wizard_secrets["current"] = value
+            self._wizard_field("system.vault.wizard", "new", "New passphrase", secret=True)
+        elif step == "new":
+            minimum = getattr(self.state.system_info, "vault_min_passphrase_length", 1)
+            if len(value) < minimum:
+                self._vault_wizard_secrets.clear()
+                self._wizard_field("system.vault.wizard", "current", "Current passphrase", secret=True)
+                self.state = replace(self.state, status="New passphrase is too short. Start again.")
+                return
+            self._vault_wizard_secrets["new"] = value
+            self._wizard_field("system.vault.wizard", "confirmation", "Confirm new passphrase", secret=True)
+        elif value != self._vault_wizard_secrets.get("new"):
+            self._vault_wizard_secrets.clear()
+            self._wizard_field("system.vault.wizard", "current", "Current passphrase", secret=True)
+            self.state = replace(self.state, status="New passphrases did not match. Start again.")
+        else:
+            from .system import VaultPassphraseRequest
+
+            request = VaultPassphraseRequest(
+                self._vault_wizard_secrets.pop("current"), self._vault_wizard_secrets.pop("new")
+            )
+            self._vault_wizard_secrets.clear()
+            self._dispatch_action("system.vault.wizard.complete", request)
+
     def _dispatch_action(self, action_id: str, value: object = None) -> None:
         was_mode = self.state.mode
+        previous_overlay = self.state.overlay
         if action_id == "mail.evaluate" and (
             self.session.settings is None or self.session.analysis_service is None or not self.session.connected
         ):
@@ -378,10 +507,18 @@ class TerminalRuntime:
             self.state = replace(self.state, highlighted_message=self._highlighted_ref())
         transition = reduce(self.state, action_id, value)
         self.state = transition.state
+        if isinstance(self.state.overlay, MenuOverlay) and self.state.overlay.kind == "system.credentials.storage":
+            self._credential_wizard_secrets.clear()
+        if self.state.mode is UiMode.NORMAL and isinstance(previous_overlay, EditorOverlay):
+            if previous_overlay.kind in {"system.credentials.wizard", "system.vault.wizard"}:
+                self._credential_wizard_secrets.clear()
+                self._vault_wizard_secrets.clear()
+        if was_mode is UiMode.EDIT and action_id == "editor.submit" and self.state.mode is not UiMode.EDIT:
+            self._secret_buffer.text = ""
         self._start_effects(transition.effects)
         if transition.next_action:
             self._dispatch_action(transition.next_action)
-        if was_mode is UiMode.NORMAL and self.state.mode is UiMode.EDIT:
+        if was_mode is not UiMode.EDIT and self.state.mode is UiMode.EDIT:
             overlay = self.state.overlay
             if isinstance(overlay, EditorOverlay) and overlay.secret:
                 self._secret_buffer.text = overlay.initial_value
@@ -604,7 +741,8 @@ class TerminalRuntime:
             )
             info = system_info(self.session) if result.written and active else None
             rules = self.session.routing_rules if result.written and active else None
-            return ConfigLedgerMutationOutcome(tools, message, info, rules)
+            snapshot = self.session.snapshot() if result.written and active else None
+            return ConfigLedgerMutationOutcome(tools, message, info, rules, snapshot)
         raise ValueError(f"Unsupported Config Ledger effect: {effect.kind}")
 
     def _execute_system_effect(self, effect: Effect):
@@ -720,6 +858,7 @@ class TerminalRuntime:
                         "Effective configuration loaded. Credentials are stored separately.",
                         render_settings(self.session.settings),
                         self.session.routing_rules,
+                        self.session.snapshot(),
                     )
                 else:
                     raise ValueError(f"Unsupported System effect: {effect.kind}")
@@ -729,6 +868,7 @@ class TerminalRuntime:
                 system_info(self.session),
                 message,
                 routing_rules=self.session.routing_rules,
+                snapshot=self.session.snapshot(),
             )
         except Exception as exc:
             return SystemOutcome(
@@ -737,6 +877,7 @@ class TerminalRuntime:
                 system_info(self.session),
                 f"{kind.replace('.', ' ').capitalize()} failed ({type(exc).__name__}).",
                 routing_rules=self.session.routing_rules,
+                snapshot=self.session.snapshot(),
             )
         finally:
             if hasattr(request, "clear"):
@@ -1029,16 +1170,21 @@ class TerminalRuntime:
         selected = overlay.selected_index if isinstance(overlay, PaletteOverlay) else 0
         fragments = [("class:header", " COMMAND PALETTE\n")]
         for index, action in enumerate(actions):
+            spec = action.spec
             style = "class:list.selected" if index == selected else ""
+            if not action.enabled:
+                style = "class:muted"
             fragments.append(
                 (
                     style,
-                    f"{'>' if index == selected else ' '} {action.label}  [{', '.join(action.keys)}]  {action.id}\n",
+                    f"{'>' if index == selected else ' '} {spec.label}  [{', '.join(spec.keys)}]  {spec.id}\n",
                 )
             )
+            if action.reason:
+                fragments.append(("class:muted", f"    unavailable: {action.reason}\n"))
         if not actions:
             fragments.append(("class:muted", " No matching actions.\n"))
-        fragments.append(("class:muted", "\n Type to search · j/k move · Enter run · Esc close"))
+        fragments.append(("class:muted", "\n Type to search · ↑/↓ move · Enter run · Esc close"))
         return fragments
 
     def _select_palette_action(self) -> None:
@@ -1050,10 +1196,21 @@ class TerminalRuntime:
         overlay = self.state.overlay
         selected = overlay.selected_index if isinstance(overlay, PaletteOverlay) else 0
         selected = min(selected, len(actions) - 1)
-        action_id = actions[selected].id
+        resolution = actions[selected]
+        if not resolution.enabled:
+            self.state = replace(
+                self.state,
+                mode=UiMode.NORMAL,
+                overlay=None,
+                status=resolution.reason or "Action unavailable.",
+            )
+            self._query_buffer.text = ""
+            self.application.invalidate()
+            self.application.layout.focus(self._normal_focus())
+            return
         self.state = replace(self.state, mode=UiMode.NORMAL, overlay=None)
         self._query_buffer.text = ""
-        self._dispatch_action(action_id)
+        self._dispatch_action(resolution.spec.id)
 
     def _workspace_container(self, width: int):
         if self.state.workspace is Workspace.MAIL:
@@ -1092,12 +1249,14 @@ class TerminalRuntime:
         try:
             return await self.application.run_async()
         finally:
+            self._secret_buffer.text = ""
             await self.effects.close()
 
     def run(self) -> None:
         asyncio.run(self.run_async())
 
     def close(self) -> None:
+        self._secret_buffer.text = ""
         self.session.close()
 
 

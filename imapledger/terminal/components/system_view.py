@@ -28,16 +28,9 @@ def system_rows(state: WorkbenchState) -> list[tuple[str, str]]:
             ]
         )
     else:
-        fragments.append(("class:muted", " Configuration is missing or invalid. Use e to set up a connection.\n"))
+        fragments.append(("class:muted", " Configuration is missing or invalid. Set up a connection.\n"))
     if info.error_type:
         fragments.append(("class:error", f" Last error type: {terminal_line(info.error_type)}\n"))
-    fragments.append(
-        (
-            "class:muted",
-            "\n Actions: e setup · c connect · d disconnect · D Doctor · k credential · "
-            "x delete · p vault · v config · r reload\n",
-        )
-    )
     if state.system_operation_running:
         fragments.append(("class:muted", " System operation is running…\n"))
     if state.system_doctor_loading:

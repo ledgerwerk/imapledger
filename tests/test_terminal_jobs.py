@@ -18,7 +18,7 @@ from imapledger.routing_models import (
     RuleSet,
     RuleType,
 )
-from imapledger.terminal.actions import action_for_key
+from imapledger.terminal.actions import action_for_key, resolve_key
 from imapledger.terminal.app import _JobResultBridge
 from imapledger.terminal.components.jobs_view import jobs_rows
 from imapledger.terminal.effects import Effect, EffectEvent
@@ -217,7 +217,34 @@ def test_stop_requests_are_cooperative_and_persist_in_job_state() -> None:
     assert stopped.state.jobs[0].status == "stop-requested"
     assert stopped.effects[0].kind == "jobs.stop"
     assert stopped.effects[0].payload is job.cancel_event
-    assert action_for_key("s", stopped.state) is None
+    resolution = resolve_key("s", stopped.state)
+    assert resolution is not None and resolution.spec.id == "jobs.stop" and not resolution.enabled
+    for action in ("system.disconnect", "system.reload", "global.quit"):
+        guarded = reduce(stopped.state, action)
+        assert not guarded.effects and not guarded.state.quitting
+        assert guarded.state.session_generation == stopped.state.session_generation
+
+
+def test_active_rule_job_blocks_active_config_pull_confirmation() -> None:
+    from pathlib import Path
+
+    from imapledger.terminal.config_ledger import ConfigPullToken
+    from imapledger.terminal.state import ConfirmOverlay
+
+    job = JobState("job-id", SimpleNamespace(folders=("INBOX",), apply=True), status="stop-requested")
+    token = ConfigPullToken("imapledger", "v1", Path("/tmp/config.toml"), "hash", True, "old", False)
+    state = replace(
+        initial_state("CONNECTED"),
+        workspace=Workspace.CONFIG_LEDGER,
+        jobs=(job,),
+        mode=UiMode.CONFIRM,
+        overlay=ConfirmOverlay("Pull", (), "config.pull.apply", token),
+        config_ledger_pending_pull=token,
+    )
+    blocked = reduce(state, "confirm.yes")
+    assert not blocked.effects
+    assert blocked.state.session_generation == state.session_generation
+    assert "rule job is still running" in blocked.state.status
 
 
 def test_rule_run_execution_failure_retains_apply_reconciliation_warning() -> None:

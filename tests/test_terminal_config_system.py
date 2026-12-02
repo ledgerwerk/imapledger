@@ -57,6 +57,27 @@ def test_config_pull_requires_matching_preview_and_increments_active_session_gen
     assert "preview changed" in stale.state.status
 
 
+def test_system_reload_event_adopts_session_snapshot(tmp_path: Path) -> None:
+    from imapledger.application.session import AppSession
+    from imapledger.config import write_settings
+    from imapledger.terminal.effects import EffectEvent
+    from imapledger.terminal.reducer import reduce_event
+    from imapledger.terminal.state import RequestToken
+    from imapledger.terminal.system import SystemOutcome, system_info
+
+    path = tmp_path / "imapledger.toml"
+    write_settings(Settings(imap=ImapSettings(host="new.example", username="reader")), path)
+    session = AppSession(path)
+    session.load_local()
+    snapshot = session.snapshot()
+    state = replace(initial_state(), account_key="old", rules_error="old error")
+    outcome = SystemOutcome("reload", True, system_info(session), "reloaded", snapshot=snapshot)
+    result = reduce_event(state, EffectEvent("system.reload", token=RequestToken(0), result=outcome))
+    assert result.state.account_key == snapshot.account_key != "old"
+    assert result.state.rule_service_available
+    assert result.state.rules_error is None
+
+
 def test_system_setup_is_reviewed_before_write(tmp_path: Path) -> None:
     config_path = tmp_path / "imapledger.toml"
     state = replace(
@@ -101,8 +122,7 @@ def test_doctor_only_targets_selectable_source_folders() -> None:
     assert transition.state.system_doctor_loading
 
 
-def test_credential_editor_masks_and_clears_request_secret() -> None:
-    secret = "not-for-the-terminal"
+def test_credential_editor_starts_with_storage_menu_and_labeled_password() -> None:
     state = replace(
         initial_state(),
         workspace=Workspace.SYSTEM,
@@ -117,23 +137,13 @@ def test_credential_editor_masks_and_clears_request_secret() -> None:
         ),
     )
     confirmation = reduce(state, "system.credentials.set")
-    editor = reduce(confirmation.state, "confirm.yes")
+    menu = reduce(confirmation.state, "confirm.yes")
+    assert menu.state.overlay.kind == "system.credentials.storage"
+    editor = reduce(menu.state, "overlay.select")
     assert isinstance(editor.state.overlay, EditorOverlay)
     assert editor.state.overlay.secret
-
-    submitted = reduce(
-        editor.state,
-        "editor.submit",
-        f"keyring\n{secret}\n\n\nfalse",
-    )
-    request = submitted.effects[0].payload
-    assert isinstance(request, CredentialSetRequest)
-    assert secret not in repr(request)
-    assert request.password == secret
-
-    request.clear()
-    assert request.password == ""
-    assert request.passphrase is None
+    assert editor.state.overlay.field_label == "IMAP password"
+    assert editor.state.overlay.target == "password:auto"
 
 
 def test_system_credential_effect_clears_secret_after_secure_store_call(monkeypatch, tmp_path: Path) -> None:
@@ -153,6 +163,7 @@ def test_system_credential_effect_clears_secret_after_secure_store_call(monkeypa
         config_path=tmp_path / "imapledger.toml",
         status=SessionState.DISCONNECTED,
         routing_rules=None,
+        snapshot=lambda: None,
         rules_error_type=None,
         error_type=None,
         credential_summary="not inspected",
@@ -171,6 +182,93 @@ def test_system_credential_effect_clears_secret_after_secure_store_call(monkeypa
     assert "private-password" not in repr(outcome)
 
 
+def test_credential_wizard_keeps_secret_values_out_of_workbench_state(tmp_path: Path) -> None:
+    from prompt_toolkit.output import DummyOutput
+
+    from imapledger.application.session import AppSession
+    from imapledger.terminal.state import EditorOverlay
+
+    session = AppSession(tmp_path / "missing.toml")
+    session.load_local()
+    runtime = TerminalRuntime(session, output=DummyOutput())
+    runtime.state = replace(
+        runtime.state,
+        workspace=Workspace.SYSTEM,
+        system_info=SystemInfo(
+            "imapledger.toml",
+            "DISCONNECTED",
+            host="imap.example",
+            auth_source="vault",
+            vault_min_passphrase_length=4,
+        ),
+    )
+    effects = []
+    runtime._start_effects = effects.extend
+    runtime._advance_credential_wizard(
+        EditorOverlay("system.credentials.wizard", "Set credential", secret=True, target="password:vault"),
+        "imap-password",
+    )
+    assert runtime.state.overlay.field_label == "Vault passphrase"
+    runtime._advance_credential_wizard(runtime.state.overlay, "vault-passphrase")
+    assert runtime.state.overlay.field_label == "Confirm vault passphrase"
+    runtime._advance_credential_wizard(runtime.state.overlay, "vault-passphrase")
+    assert runtime.state.overlay.field_label.startswith("Replace existing")
+    assert "imap-password" not in repr(runtime.state)
+    runtime._advance_credential_wizard(runtime.state.overlay, "n")
+    request = effects[0].payload
+    assert request.storage == "vault"
+    assert request.password == "imap-password"
+    assert request.passphrase == "vault-passphrase"
+    assert "imap-password" not in repr(runtime.state)
+    request.clear()
+    runtime.close()
+
+
+def test_vault_passphrase_wizard_uses_labeled_secret_fields(tmp_path: Path) -> None:
+    from prompt_toolkit.output import DummyOutput
+
+    from imapledger.application.session import AppSession
+    from imapledger.terminal.state import EditorOverlay
+
+    session = AppSession(tmp_path / "missing.toml")
+    session.load_local()
+    runtime = TerminalRuntime(session, output=DummyOutput())
+    runtime.state = replace(
+        runtime.state,
+        workspace=Workspace.SYSTEM,
+        system_info=SystemInfo(
+            "imapledger.toml",
+            "DISCONNECTED",
+            host="imap.example",
+            auth_source="vault",
+            vault_min_passphrase_length=4,
+        ),
+    )
+    effects = []
+    runtime._start_effects = effects.extend
+    runtime._advance_vault_wizard(
+        EditorOverlay(
+            "system.vault.wizard",
+            "Change vault",
+            secret=True,
+            target="current",
+            field_label="Current passphrase",
+        ),
+        "old-passphrase",
+    )
+    assert runtime.state.overlay.field_label == "New passphrase"
+    runtime._advance_vault_wizard(runtime.state.overlay, "new-passphrase")
+    assert runtime.state.overlay.field_label == "Confirm new passphrase"
+    runtime._advance_vault_wizard(runtime.state.overlay, "new-passphrase")
+    assert effects[0].kind == "system.vault.passphrase"
+    assert effects[0].payload.old_passphrase == "old-passphrase"
+    assert effects[0].payload.new_passphrase == "new-passphrase"
+    assert "old-passphrase" not in repr(runtime.state)
+    effects[0].payload.clear()
+
+    runtime.close()
+
+
 def test_system_connect_effect_clears_prompt_secret(tmp_path: Path) -> None:
     seen: list[str] = []
     session = SimpleNamespace(
@@ -179,6 +277,7 @@ def test_system_connect_effect_clears_prompt_secret(tmp_path: Path) -> None:
         status=SessionState.DISCONNECTED,
         error_type=None,
         routing_rules=None,
+        snapshot=lambda: None,
     )
 
     def connect(secret: str | None) -> None:

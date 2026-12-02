@@ -76,6 +76,7 @@ class EditorOverlay:
     target: str | None = None
     multiline: bool = False
     secret: bool = False
+    field_label: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,6 +125,7 @@ class WorkbenchState:
     evaluation_origins: tuple[tuple[str, str], ...] = ()
     evaluation_running: bool = False
     action_running: bool = False
+    folder_mutation_running: bool = False
     image_report: ImageAnalysisReport | None = None
     remote_image_report: ImageAnalysisReport | None = None
     images_loaded: int | None = None
@@ -138,6 +140,8 @@ class WorkbenchState:
     routing_rules: RoutingRuleSet = field(default_factory=RoutingRuleSet)
     rules_error: str | None = None
     rules_view: str = "list"
+    rules_panel: str = "list"
+    rules_scroll: int = 0
     rule_index: int = 0
     matcher_index: int = 0
     rule_operation_running: bool = False

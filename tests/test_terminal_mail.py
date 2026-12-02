@@ -32,6 +32,30 @@ def test_folder_cursor_movement_does_not_load_folder_or_body() -> None:
     assert opened.effects[0].payload == ("Archive", 50, 0, "newest")
 
 
+def test_pending_folder_mutation_blocks_conflicts_and_surfaces_stale_read_generation() -> None:
+    from imapledger.application.folders import FolderCreateRequest
+
+    state = WorkbenchState(connection_status="CONNECTED", folder_mutation_running=True, folder_generation=2)
+    blocked = reduce(state, "mail.folder.create")
+    assert not blocked.effects and "already running" in blocked.state.status
+    event = EffectEvent("mail.create_folder", FolderCreateRequest("New"), RequestToken(0, folder_generation=1))
+    result = reduce_event(state, event)
+    assert not result.state.folder_mutation_running
+    assert "completed" in result.state.status
+    assert result.effects[0].kind == "mail.list_folders"
+
+
+def test_pending_mutation_disables_folder_shortcut_and_session_change() -> None:
+    from imapledger.terminal.actions import resolve_key
+
+    state = WorkbenchState(connection_status="CONNECTED", folder_mutation_running=True)
+    resolution = resolve_key("n", state)
+    assert resolution is not None and not resolution.enabled
+    assert "already running" in resolution.reason
+    assert not reduce(state, "system.disconnect").effects
+    assert not reduce(state, "global.quit").state.quitting
+
+
 def test_message_cursor_is_local_and_open_captures_uid_identity() -> None:
     state = WorkbenchState(
         connection_status="CONNECTED",

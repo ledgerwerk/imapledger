@@ -1,16 +1,29 @@
 from __future__ import annotations
 
-from ..actions import ActionSpec, visible_actions
+from ..actions import ACTION_SPECS, ActionResolution, action_availability
 from ..state import UiMode, WorkbenchState
 
 
-def matching_actions(query: str, state: WorkbenchState) -> tuple[ActionSpec, ...]:
+def matching_actions(query: str, state: WorkbenchState) -> tuple[ActionResolution, ...]:
     needle = query.casefold().strip()
-    actions = visible_actions(state) if state.mode is UiMode.SEARCH else visible_actions(state)
+    actions = tuple(
+        action_availability(spec, state)
+        for spec in ACTION_SPECS
+        if spec.workspace in (None, state.workspace) and UiMode.NORMAL in spec.modes
+    )
     if not needle:
         return actions
     return tuple(
         action
         for action in actions
-        if needle in " ".join((action.label, action.id, action.group, " ".join(action.keys))).casefold()
+        if needle
+        in " ".join(
+            (
+                action.spec.label,
+                action.spec.id,
+                action.spec.group,
+                " ".join(action.spec.keys),
+                action.spec.operation_id or "",
+            )
+        ).casefold()
     )

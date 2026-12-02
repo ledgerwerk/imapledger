@@ -38,6 +38,7 @@ class SystemOutcome:
     message: str
     effective_config: str = ""
     routing_rules: object | None = field(default=None, repr=False)
+    snapshot: object | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)

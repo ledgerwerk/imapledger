@@ -43,6 +43,7 @@ class ConfigLedgerMutationOutcome:
     message: str
     info: object | None = None
     routing_rules: object | None = None
+    snapshot: object | None = None
 
 
 @dataclass(frozen=True, slots=True)

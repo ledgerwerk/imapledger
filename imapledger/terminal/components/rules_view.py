@@ -41,23 +41,34 @@ def rule_list_rows(state: WorkbenchState, *, width: int, focused: bool) -> Style
     return fragments
 
 
-def rules_detail_rows(state: WorkbenchState, *, width: int) -> StyleAndTextTuples:
+def rules_detail_rows(state: WorkbenchState, *, width: int, visible_lines: int = 20) -> StyleAndTextTuples:
     view = state.rules_view
     if view == "matchers":
-        return _matcher_rows(state, width)
-    if view == "recipes":
-        return _recipe_rows(state, width)
-    if view == "history":
-        return _history_rows(state, width)
-    if view == "learning-preview":
-        return _learning_preview_rows(state, width)
-    if view == "migration":
-        return _migration_rows(state, width)
-    if view == "test":
-        return _test_rows(state, width)
-    if view == "toml":
-        return _toml_rows(state, width)
-    return _rule_detail_rows(state, width)
+        rows = _matcher_rows(state, width)
+    elif view == "recipes":
+        rows = _recipe_rows(state, width)
+    elif view == "history":
+        rows = _history_rows(state, width)
+    elif view == "learning-preview":
+        rows = _learning_preview_rows(state, width)
+    elif view == "migration":
+        rows = _migration_rows(state, width)
+    elif view == "test":
+        rows = _test_rows(state, width)
+    elif view == "toml":
+        rows = _toml_rows(state, width)
+    else:
+        rows = _rule_detail_rows(state, width)
+    lines = [(style, line) for style, text in rows for line in text.splitlines(keepends=True)]
+    start = min(max(state.rules_scroll, 0), max(len(lines) - visible_lines, 0))
+    if state.rules_panel == "list" and view in {"matchers", "recipes", "history"}:
+        selected = next(
+            (index for index, (style, _) in enumerate(lines) if "class:list.selected" in style),
+            None,
+        )
+        if selected is not None:
+            start = min(max(start, selected - visible_lines + 1), max(len(lines) - visible_lines, 0))
+    return lines[start : start + visible_lines]
 
 
 def _rule_detail_rows(state: WorkbenchState, width: int) -> StyleAndTextTuples:

@@ -17,6 +17,7 @@ from ..routing_models import (
     rule_supports_learning,
 )
 from ..rule_recipes import get_recipe, list_recipes, materialize_recipe
+from .actions import _SESSION_ACTIONS, active_rule_job
 from .effects import Effect, EffectEvent
 from .events import (
     ApplyOutcome,
@@ -144,6 +145,47 @@ def _load_page(state: WorkbenchState, page: PageState) -> Transition:
 
 
 def reduce(state: WorkbenchState, action_id: str, value: object = None) -> Transition:
+    if active_rule_job(state):
+        confirmation = state.overlay if action_id == "confirm.yes" else None
+        blocked_confirmation = isinstance(confirmation, ConfirmOverlay) and (
+            confirmation.confirm_kind.startswith("system.") or confirmation.confirm_kind == "config.pull.apply"
+        )
+        if action_id in _SESSION_ACTIONS or action_id == "global.quit" or blocked_confirmation:
+            return Transition(
+                replace(state, status="A rule job is still running. Press 3 to open Jobs, then s to stop it.")
+            )
+    if state.folder_mutation_running or state.action_running or active_rule_job(state):
+        if action_id in {"mail.folder.create", "mail.folder.rename", "mail.folder.delete", "mail.apply"}:
+            return Transition(replace(state, status="A mailbox mutation or rule job is already running."))
+        if action_id == "confirm.yes" and isinstance(state.overlay, ConfirmOverlay):
+            if state.overlay.confirm_kind in {"mail.folder.delete", "mail.apply"}:
+                return Transition(replace(state, status="A mailbox mutation or rule job is already running."))
+    if state.folder_mutation_running or state.action_running:
+        if action_id in _SESSION_ACTIONS or action_id == "global.quit":
+            return Transition(replace(state, status="A mailbox mutation is still running."))
+        if action_id == "confirm.yes" and isinstance(state.overlay, ConfirmOverlay):
+            if state.overlay.confirm_kind in {
+                "mail.folder.delete",
+                "mail.apply",
+                "jobs.rule-run.apply",
+                "config.pull.apply",
+            }:
+                return Transition(replace(state, status="A mailbox mutation is still running."))
+    if state.config_ledger_mutation_running:
+        if action_id in _SESSION_ACTIONS or action_id == "global.quit":
+            return Transition(replace(state, status="A Config Ledger mutation is still running."))
+        if action_id == "confirm.yes" and isinstance(state.overlay, ConfirmOverlay):
+            if state.overlay.confirm_kind in {"config.push.apply", "config.pull.apply"}:
+                return Transition(replace(state, status="A Config Ledger mutation is still running."))
+    if state.system_operation_running and action_id in {
+        "mail.folder.create",
+        "mail.folder.rename",
+        "mail.folder.delete",
+        "mail.apply",
+        "mail.rule-run",
+        "mail.preview-rules",
+    }:
+        return Transition(replace(state, status="A session operation is still running."))
     if action_id == "workspace.config-ledger":
         next_state = replace(
             state,
@@ -200,6 +242,8 @@ def reduce(state: WorkbenchState, action_id: str, value: object = None) -> Trans
                 replace(
                     state,
                     rules_view="list",
+                    rules_panel="list",
+                    rules_scroll=0,
                     learning_preview=None,
                     learning_preview_ref=None,
                     migration_preview=None,
@@ -237,10 +281,18 @@ def reduce(state: WorkbenchState, action_id: str, value: object = None) -> Trans
         return _reduce_config_system(state, action_id, value)
     if state.workspace is Workspace.SYSTEM and action_id.startswith("system."):
         return _reduce_config_system(state, action_id, value)
+    if action_id == "system.connect":
+        return _reduce_config_system(state, action_id, value)
     if state.workspace is Workspace.JOBS and action_id.startswith("jobs."):
         return _reduce_jobs(state, action_id, value)
     if state.workspace is Workspace.RULES and action_id.startswith("rules."):
-        return _reduce_rules(state, action_id, value)
+        transition = _reduce_rules(state, action_id, value)
+        if transition.state.rules_view != state.rules_view:
+            transition = replace(
+                transition,
+                state=replace(transition.state, rules_panel="list", rules_scroll=0),
+            )
+        return transition
     if action_id in {"global.refresh", "mail.refresh"}:
         if state.workspace is Workspace.MAIL and state.connection_status == "CONNECTED":
             generation = state.folder_generation + 1
@@ -359,7 +411,9 @@ def reduce(state: WorkbenchState, action_id: str, value: object = None) -> Trans
         )
         return Transition(replace(state, mode=UiMode.CONFIRM, overlay=overlay))
     if action_id == "editor.submit":
-        if state.workspace in {Workspace.CONFIG_LEDGER, Workspace.SYSTEM}:
+        if state.workspace in {Workspace.CONFIG_LEDGER, Workspace.SYSTEM} or (
+            isinstance(state.overlay, EditorOverlay) and state.overlay.kind == "system.connect"
+        ):
             return _reduce_config_system(state, action_id, value)
         return _submit_editor(state, value)
     if action_id == "overlay.next":
@@ -458,7 +512,9 @@ def reduce(state: WorkbenchState, action_id: str, value: object = None) -> Trans
             )
             return Transition(next_state, (Effect("jobs.progress.reset", folder, _token(next_state)),))
         if overlay.confirm_kind == "mail.folder.delete":
-            next_state = replace(state, mode=UiMode.NORMAL, overlay=None, status="Deleting folder…")
+            next_state = replace(
+                state, mode=UiMode.NORMAL, overlay=None, folder_mutation_running=True, status="Deleting folder…"
+            )
             return Transition(next_state, (Effect("mail.delete_folder", overlay.payload, _token(next_state)),))
         if overlay.confirm_kind == "rules.mutate":
             if not isinstance(overlay.payload, RuleMutationRequest):
@@ -884,6 +940,13 @@ def _begin_rule_run(state: WorkbenchState, request: object) -> Transition:
 
 
 def _start_rule_job(state: WorkbenchState, payload: RuleRunEffectRequest) -> Transition:
+    if (
+        state.folder_mutation_running
+        or state.action_running
+        or state.system_operation_running
+        or state.config_ledger_mutation_running
+    ):
+        return Transition(replace(state, status="A conflicting operation is still running."))
     job_id = uuid4().hex
     created_at = timestamp_now()
     job = JobState(
@@ -917,7 +980,15 @@ def _start_rule_job(state: WorkbenchState, payload: RuleRunEffectRequest) -> Tra
 
 
 def _reduce_config_system(state: WorkbenchState, action_id: str, value: object) -> Transition:
-    if state.workspace is Workspace.CONFIG_LEDGER:
+    if (
+        state.workspace is Workspace.CONFIG_LEDGER
+        and action_id != "system.connect"
+        and not (
+            action_id == "editor.submit"
+            and isinstance(state.overlay, EditorOverlay)
+            and state.overlay.kind == "system.connect"
+        )
+    ):
         if action_id in {"config.next", "config.previous"}:
             direction = 1 if action_id == "config.next" else -1
             if state.config_ledger_view == "text":
@@ -1060,10 +1131,30 @@ def _reduce_config_system(state: WorkbenchState, action_id: str, value: object) 
                 return Transition(replace(state, status=f"Invalid Config Ledger options: {exc}"))
         return Transition(state)
 
-    if state.workspace is Workspace.SYSTEM:
+    if (
+        state.workspace is Workspace.SYSTEM
+        or action_id == "system.connect"
+        or (
+            action_id == "editor.submit"
+            and isinstance(state.overlay, EditorOverlay)
+            and state.overlay.kind == "system.connect"
+        )
+    ):
         if action_id.startswith("system.") and (state.system_operation_running or state.system_doctor_loading):
             return Transition(replace(state, status="A System operation is already running."))
         info = state.system_info
+        if action_id == "system.credentials.wizard.complete":
+            from .system import CredentialSetRequest
+
+            if not isinstance(value, CredentialSetRequest):
+                return Transition(replace(state, status="Credential setup is invalid."))
+            return _start_system_effect(state, "system.credentials.set", value)
+        if action_id == "system.vault.wizard.complete":
+            from .system import VaultPassphraseRequest
+
+            if not isinstance(value, VaultPassphraseRequest):
+                return Transition(replace(state, status="Vault passphrase setup is invalid."))
+            return _start_system_effect(state, "system.vault.passphrase", value)
         if action_id == "system.setup":
             from pathlib import Path
 
@@ -1086,13 +1177,18 @@ def _reduce_config_system(state: WorkbenchState, action_id: str, value: object) 
                 )
             )
         if action_id == "system.connect":
+            if state.connection_status == "CREDENTIAL_MISSING":
+                return Transition(
+                    replace(state, status="Credential missing. Press 5 then k to configure stored credentials.")
+                )
             if info is None or not getattr(info, "host", ""):
                 return Transition(replace(state, status="Load a valid configuration before connecting."))
             if state.connection_status == "CONNECTED":
                 return Transition(replace(state, status="IMAP is already connected."))
             if getattr(info, "auth_source", "") == "keyring":
                 return _start_system_effect(state, "system.connect", None)
-            overlay = EditorOverlay("system.connect", "Connect using configured credentials", secret=True)
+            label = "Vault passphrase" if getattr(info, "auth_source", "") == "vault" else "IMAP password"
+            overlay = EditorOverlay("system.connect", "Connect to IMAP", secret=True, field_label=label)
             return Transition(
                 replace(
                     state,
@@ -1222,6 +1318,8 @@ def _reduce_config_system(state: WorkbenchState, action_id: str, value: object) 
                 if state.overlay.kind == "system.connect":
                     from .system import ConnectRequest
 
+                    if not value:
+                        return Transition(replace(state, status=f"{state.overlay.field_label} must not be empty."))
                     request = ConnectRequest(str(value or ""))
                     return _start_system_effect(state, "system.connect", request)
                 if state.overlay.kind == "system.credentials.set":
@@ -1329,18 +1427,12 @@ def _confirm_config_system(state: WorkbenchState, overlay: ConfirmOverlay) -> Tr
         )
         return Transition(next_state, (Effect("config.ledger.pull.apply", request, _token(next_state)),))
     if overlay.confirm_kind == "system.credentials.set.confirm":
-        editor = EditorOverlay(
-            "system.credentials.set",
-            "Credential secrets",
-            secret=True,
-            multiline=True,
-        )
         return Transition(
             replace(
                 state,
-                mode=UiMode.EDIT,
-                overlay=editor,
-                status="Masked lines: storage, IMAP password, vault passphrase, confirmation, replace true/false.",
+                mode=UiMode.MENU,
+                overlay=MenuOverlay("system.credentials.storage", "Credential storage", ("auto", "keyring", "vault")),
+                status="",
             )
         )
     if overlay.confirm_kind == "system.credentials.delete.confirm":
@@ -1363,18 +1455,14 @@ def _confirm_config_system(state: WorkbenchState, overlay: ConfirmOverlay) -> Tr
         return _start_system_effect(state, "system.credentials.delete", CredentialDeleteRequest())
     if overlay.confirm_kind == "system.vault.passphrase.confirm":
         editor = EditorOverlay(
-            "system.vault.passphrase",
-            "Vault passphrases",
+            "system.vault.wizard",
+            "Change vault passphrase",
             secret=True,
-            multiline=True,
+            target="current",
+            field_label="Current passphrase",
         )
         return Transition(
-            replace(
-                state,
-                mode=UiMode.EDIT,
-                overlay=editor,
-                status="Masked lines: current passphrase, new passphrase, confirmation.",
-            )
+            replace(state, mode=UiMode.EDIT, overlay=editor, status="Enter each passphrase in its labeled field.")
         )
     if overlay.confirm_kind == "system.reload.confirm":
         return _start_system_effect(state, "system.reload", None)
@@ -1546,6 +1634,7 @@ def _submit_editor(state: WorkbenchState, value: object) -> Transition:
                 overlay=None,
                 recipe_query=query,
                 rule_index=0,
+                rules_scroll=0,
                 status="Recipe filters updated.",
             )
         )
@@ -1612,7 +1701,9 @@ def _submit_editor(state: WorkbenchState, value: object) -> Transition:
         effect = Effect("mail.rename_folder", FolderRenameRequest(state.overlay.target, name), _token(state))
     else:
         return Transition(replace(state, mode=UiMode.NORMAL, overlay=None, status="Editor cancelled."))
-    next_state = replace(state, mode=UiMode.NORMAL, overlay=None, status="Saving folder change…")
+    next_state = replace(
+        state, mode=UiMode.NORMAL, overlay=None, folder_mutation_running=True, status="Saving folder change…"
+    )
     return Transition(next_state, (effect,))
 
 
@@ -1620,6 +1711,15 @@ def _select_menu(state: WorkbenchState) -> Transition:
     if not isinstance(state.overlay, MenuOverlay):
         return Transition(state)
     choice = state.overlay.choices[state.overlay.selected_index]
+    if state.overlay.kind == "system.credentials.storage":
+        editor = EditorOverlay(
+            "system.credentials.wizard",
+            "Set stored credential",
+            secret=True,
+            target=f"password:{choice}",
+            field_label="IMAP password",
+        )
+        return Transition(replace(state, mode=UiMode.EDIT, overlay=editor, status="Enter the IMAP password."))
     if state.overlay.kind == "rules.new":
         if choice == "recipe":
             return Transition(
@@ -1642,7 +1742,16 @@ def _select_menu(state: WorkbenchState) -> Transition:
         )
         return Transition(replace(state, mode=UiMode.EDIT, overlay=overlay, status=""))
     if state.overlay.kind == "rules.recipe.category":
-        return Transition(replace(state, mode=UiMode.NORMAL, overlay=None, recipe_category=choice, rule_index=0))
+        return Transition(
+            replace(
+                state,
+                mode=UiMode.NORMAL,
+                overlay=None,
+                recipe_category=choice,
+                rule_index=0,
+                rules_scroll=0,
+            )
+        )
     if state.overlay.kind == "rules.learning-target":
         detail = state.opened_detail
         ref = state.opened_message
@@ -1700,6 +1809,18 @@ def _select_menu(state: WorkbenchState) -> Transition:
 
 
 def _reduce_rules(state: WorkbenchState, action_id: str, value: object) -> Transition:
+    if action_id == "rules.panel.next":
+        return Transition(replace(state, rules_panel="detail", rules_scroll=0))
+    if action_id == "rules.panel.previous":
+        return Transition(replace(state, rules_panel="list", rules_scroll=0))
+    if action_id in {"rules.detail.down", "rules.detail.up", "rules.detail.page-down", "rules.detail.page-up"}:
+        amount = max(int(value or 1), 1) if "page" in action_id else 1
+        direction = -1 if action_id in {"rules.detail.up", "rules.detail.page-up"} else 1
+        return Transition(replace(state, rules_scroll=max(state.rules_scroll + direction * amount, 0)))
+    if action_id == "rules.detail.top":
+        return Transition(replace(state, rules_scroll=0))
+    if action_id == "rules.detail.bottom":
+        return Transition(replace(state, rules_scroll=1_000_000))
     if action_id in {"rules.next", "rules.previous"}:
         return _move_rules_selection(state, 1 if action_id == "rules.next" else -1)
     if state.rules_error and action_id not in {"rules.migrate", "rules.recipes"}:
@@ -1946,7 +2067,7 @@ def _move_rules_selection(state: WorkbenchState, offset: int) -> Transition:
         if not count:
             return Transition(state)
         index = min(max(state.matcher_index + offset, 0), count - 1)
-        return Transition(replace(state, matcher_index=index))
+        return Transition(replace(state, matcher_index=index, rules_scroll=0))
     if state.rules_view == "recipes":
         count = len(
             list_recipes(
@@ -1960,7 +2081,7 @@ def _move_rules_selection(state: WorkbenchState, offset: int) -> Transition:
         count = len(state.routing_rules.rules)
     if not count:
         return Transition(state)
-    return Transition(replace(state, rule_index=min(max(state.rule_index + offset, 0), count - 1)))
+    return Transition(replace(state, rule_index=min(max(state.rule_index + offset, 0), count - 1), rules_scroll=0))
 
 
 def _create_rule_from_recipe(state: WorkbenchState) -> Transition:
@@ -2055,9 +2176,6 @@ def reduce_event(state: WorkbenchState, event: EffectEvent) -> Transition:
     if event.kind in {
         "mail.list_folders",
         "mail.folder_counts",
-        "mail.create_folder",
-        "mail.rename_folder",
-        "mail.delete_folder",
     }:
         if event.token.folder_generation != state.folder_generation:
             return Transition(state)
@@ -2167,7 +2285,17 @@ def reduce_event(state: WorkbenchState, event: EffectEvent) -> Transition:
             "mail.delete_folder": "Could not delete folder",
         }
         label = labels.get(event.kind, "Operation failed")
-        return Transition(replace(state, status=f"{label} ({event.error_type})."))
+        return Transition(
+            replace(
+                state,
+                folder_mutation_running=(
+                    False
+                    if event.kind in {"mail.create_folder", "mail.rename_folder", "mail.delete_folder"}
+                    else state.folder_mutation_running
+                ),
+                status=f"{label} ({event.error_type}).",
+            )
+        )
     if event.kind == "rules.mutate":
         outcome = event.result
         if not isinstance(outcome, RuleMutationOutcome):
@@ -2191,6 +2319,7 @@ def reduce_event(state: WorkbenchState, event: EffectEvent) -> Transition:
             replace(
                 state,
                 routing_rules=rules,
+                rules_scroll=0,
                 rules_error=None,
                 rules_generation=state.rules_generation + 1,
                 rule_index=selected_index,
@@ -2224,6 +2353,7 @@ def reduce_event(state: WorkbenchState, event: EffectEvent) -> Transition:
             replace(
                 state,
                 migration_preview=outcome.preview,
+                rules_scroll=0,
                 rules_view="migration",
                 rule_operation_running=False,
                 status="Migration preview is ready. Review warnings before applying.",
@@ -2243,6 +2373,7 @@ def reduce_event(state: WorkbenchState, event: EffectEvent) -> Transition:
             replace(
                 state,
                 routing_rules=outcome.rules,
+                rules_scroll=0,
                 rules_error=None,
                 rules_generation=state.rules_generation + 1,
                 rule_index=0,
@@ -2274,6 +2405,7 @@ def reduce_event(state: WorkbenchState, event: EffectEvent) -> Transition:
             replace(
                 state,
                 rule_test_plan=outcome.plan,
+                rules_scroll=0,
                 rule_test_running=False,
                 rules_view="test",
                 status=f"Rule test complete for {outcome.ref.folder} UID {outcome.ref.uid}. No action was applied.",
@@ -2293,6 +2425,7 @@ def reduce_event(state: WorkbenchState, event: EffectEvent) -> Transition:
             replace(
                 state,
                 learning_preview=outcome.preview,
+                rules_scroll=0,
                 learning_preview_ref=outcome.ref,
                 rule_operation_running=False,
                 rules_view="learning-preview",
@@ -2317,6 +2450,7 @@ def reduce_event(state: WorkbenchState, event: EffectEvent) -> Transition:
             replace(
                 state,
                 routing_rules=outcome.rules,
+                rules_scroll=0,
                 rules_error=None,
                 rules_generation=state.rules_generation + 1,
                 rule_index=selected_index,
@@ -2347,6 +2481,7 @@ def reduce_event(state: WorkbenchState, event: EffectEvent) -> Transition:
             replace(
                 state,
                 learning_history=outcome.records,
+                rules_scroll=0,
                 rule_index=0,
                 rule_operation_running=False,
                 rules_view="history",
@@ -2541,6 +2676,7 @@ def reduce_event(state: WorkbenchState, event: EffectEvent) -> Transition:
         )
         next_state = replace(
             state,
+            folder_mutation_running=False,
             selected_folder=selected_folder,
             folders=(),
             rows=() if clear_message else state.rows,
@@ -2564,6 +2700,22 @@ def reduce_event(state: WorkbenchState, event: EffectEvent) -> Transition:
         )
         return Transition(next_state, (Effect("mail.list_folders", None, _token(next_state)),))
     return Transition(state)
+
+
+def _adopt_session_snapshot(state: WorkbenchState, snapshot: object | None) -> WorkbenchState:
+    from ..application.session import SessionSnapshot
+
+    if not isinstance(snapshot, SessionSnapshot):
+        return state
+    return replace(
+        state,
+        connection_status=snapshot.status.value,
+        account_key=snapshot.account_key,
+        routing_rules=snapshot.routing_rules,
+        rules_error=snapshot.rules_error_type,
+        rule_service_available=snapshot.rule_service_available,
+        config_store_folder=snapshot.config_store_folder,
+    )
 
 
 def _reduce_config_system_event(state: WorkbenchState, event: EffectEvent) -> Transition:
@@ -2713,6 +2865,7 @@ def _reduce_config_system_event(state: WorkbenchState, event: EffectEvent) -> Tr
                     status="Config Ledger returned an invalid mutation result.",
                 )
             )
+        state = _adopt_session_snapshot(state, outcome.snapshot)
         info = outcome.info or state.system_info
         connected = getattr(info, "session_status", state.connection_status) == "CONNECTED"
         settings = getattr(info, "settings", None)
@@ -2725,7 +2878,7 @@ def _reduce_config_system_event(state: WorkbenchState, event: EffectEvent) -> Tr
                 config_ledger_pending_pull=None,
                 system_info=info,
                 connection_status=getattr(info, "session_status", state.connection_status),
-                routing_rules=outcome.routing_rules or state.routing_rules,
+                routing_rules=outcome.routing_rules if outcome.routing_rules is not None else state.routing_rules,
                 config_store_folder=getattr(config_store, "folder", None),
                 folders=state.folders if connected else (),
                 selected_folder=state.selected_folder if connected else None,
@@ -2763,6 +2916,7 @@ def _reduce_config_system_event(state: WorkbenchState, event: EffectEvent) -> Tr
                     status="System returned an invalid operation result.",
                 )
             )
+        state = _adopt_session_snapshot(state, outcome.snapshot)
         connected = outcome.info.session_status == "CONNECTED"
         config_store = getattr(getattr(outcome.info, "settings", None), "config_store", None)
         next_state = replace(
@@ -2770,7 +2924,7 @@ def _reduce_config_system_event(state: WorkbenchState, event: EffectEvent) -> Tr
             system_info=outcome.info,
             system_operation_running=False,
             connection_status=outcome.info.session_status,
-            routing_rules=outcome.routing_rules or state.routing_rules,
+            routing_rules=outcome.routing_rules if outcome.routing_rules is not None else state.routing_rules,
             config_store_folder=getattr(config_store, "folder", None),
             system_effective_config=outcome.effective_config,
             folders=state.folders if connected else (),

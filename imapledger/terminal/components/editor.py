@@ -7,6 +7,7 @@ from ..state import EditorOverlay
 
 
 def editor_prompt(overlay: EditorOverlay) -> StyleAndTextTuples:
-    label = "Secret" if overlay.secret else terminal_line(overlay.title)
+    title = terminal_line(overlay.title)
+    label = f"\n {terminal_line(overlay.field_label)}: " if overlay.field_label else ""
     instruction = "Ctrl-S save · Enter newline · Esc cancel" if overlay.multiline else "Enter save · Esc cancel"
-    return [("class:header", f" {label} · {instruction}\n")]
+    return [("class:header", f" {title} · {instruction}{label}\n")]
