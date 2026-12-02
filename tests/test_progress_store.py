@@ -174,6 +174,7 @@ def test_newest_cursor_moves_downward_and_single_rule_nonmatch_is_checkpointed(t
     assert older.no_match_count == 2
     assert older.moved_count == 0
     assert tuple(result.uid for result in store.results(run.id)) == (100, 80)
+    assert tuple(result.uid for result in store.results(run.id, limit=1)) == (100,)
 
 
 def test_progress_rows_do_not_expose_mail_content_or_password_fields(tmp_path) -> None:

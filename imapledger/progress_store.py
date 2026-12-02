@@ -376,14 +376,18 @@ class ProgressStore:
             ).fetchone()
         return _result_from_row(row) if row is not None else None
 
-    def results(self, run_id: str) -> tuple[MessageResult, ...]:
+    def results(self, run_id: str, *, limit: int | None = None) -> tuple[MessageResult, ...]:
         run = self.get_run(run_id)
         order = "ASC" if run.sort_direction == "oldest" else "DESC"
+        query = f"SELECT * FROM message_results WHERE run_id = ? ORDER BY uid {order}"
+        values: tuple[object, ...] = (run_id,)
+        if limit is not None:
+            if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+                raise ProgressStoreError("result list limit must be a positive integer")
+            query += " LIMIT ?"
+            values += (limit,)
         with self._connection() as connection:
-            rows = connection.execute(
-                f"SELECT * FROM message_results WHERE run_id = ? ORDER BY uid {order}",
-                (run_id,),
-            ).fetchall()
+            rows = connection.execute(query, values).fetchall()
         return tuple(_result_from_row(row) for row in rows)
 
     def errors(self, run_id: str, *, limit: int | None = None) -> tuple[MessageResult, ...]:

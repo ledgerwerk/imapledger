@@ -7,6 +7,7 @@ from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Button, Checkbox, Input, Label, Select, Static
 
+from ..application.session import SessionState
 from ..config import (
     AuthSource,
     ConfigError,
@@ -15,7 +16,6 @@ from ..config import (
     render_settings,
 )
 from .modal import KeyboardModalScreen
-from .session import SessionState
 
 
 @dataclass(frozen=True, slots=True)

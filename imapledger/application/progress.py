@@ -27,5 +27,8 @@ class ProgressOperation:
     def errors(self, run_id: str, *, limit: int | None = None) -> tuple[MessageResult, ...]:
         return self._store.errors(run_id, limit=limit)
 
+    def results(self, run_id: str, *, limit: int | None = None) -> tuple[MessageResult, ...]:
+        return self._store.results(run_id, limit=limit)
+
     def reset_folder(self, folder: str) -> int:
         return self._store.reset_folder(self._account_key, folder)

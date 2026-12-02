@@ -53,6 +53,7 @@ from ..application.rules import (
     RuleMigrationOperation,
     RuleMigrationPreview,
 )
+from ..application.session import AppSession, SessionState
 from ..config import AuthSource, Settings, write_settings
 from ..config_errors import ConfigLedgerError, SensitiveConfigError
 from ..config_ledger import ConfigLedger, ConfigPullPreview
@@ -108,7 +109,6 @@ from .rule_screens import (
     RuleRemovalConfirmation,
     RuleTestResultScreen,
 )
-from .session import AppSession, SessionState
 from .shortcut_bar import ContextShortcutBar, MainPane, ShortcutHint
 from .system_screens import (
     ConnectDialog,

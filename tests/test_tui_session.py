@@ -6,6 +6,7 @@ from pathlib import Path
 
 from textual.widgets import Button, Input, Select, Static
 
+from imapledger.application.session import AppSession, SessionState
 from imapledger.config import (
     AuthSource,
     ImapAuthSettings,
@@ -18,7 +19,6 @@ from imapledger.config import (
 from imapledger.credentials import CredentialStatus, ResolvedCredential
 from imapledger.mailbox import FolderInfo
 from imapledger.tui.app import MailReviewApp
-from imapledger.tui.session import AppSession, SessionState
 from imapledger.tui.system_screens import (
     ConnectDialog,
     CredentialSetDialog,

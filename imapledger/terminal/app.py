@@ -1,0 +1,1111 @@
+from __future__ import annotations
+
+import asyncio
+from dataclasses import replace
+from pathlib import Path
+from queue import Empty, Queue
+from threading import Lock, RLock
+
+from prompt_toolkit.application import Application
+from prompt_toolkit.buffer import Buffer
+from prompt_toolkit.data_structures import Point
+from prompt_toolkit.filters import Condition
+from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.layout import Dimension, DynamicContainer, HSplit, Layout, VSplit, Window
+from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
+from prompt_toolkit.layout.processors import PasswordProcessor
+from prompt_toolkit.styles import Style
+
+from ..application.folders import FolderManagementOperation
+from ..application.session import AppSession
+from ..mailbox import MessageSort
+from ..progress_store import account_identity_key
+from .actions import ACTION_SPECS, action_for_key
+from .components.command_palette import matching_actions
+from .components.config_ledger_view import config_ledger_rows
+from .components.confirm import confirm_fragments
+from .components.detail_view import detail_rows
+from .components.editor import editor_prompt
+from .components.footer import footer_fragments
+from .components.help import help_fragments
+from .components.jobs_view import jobs_rows
+from .components.list_view import folder_rows, message_rows
+from .components.menu import menu_fragments
+from .components.rules_view import rule_list_rows, rules_detail_rows
+from .components.status import status_line
+from .components.system_view import system_rows
+from .effects import Effect, EffectEvent, EffectRunner
+from .events import (
+    ApplyOutcome,
+    EvaluationOutcome,
+    ImageAnalysisOutcome,
+    JobProgressBatch,
+    ProgressErrorsOutcome,
+    ProgressInspectOutcome,
+    ProgressResetOutcome,
+    ProgressRunsOutcome,
+    RuleHistoryOutcome,
+    RuleLearningOutcome,
+    RuleLearningSaveOutcome,
+    RuleMigrationApplyOutcome,
+    RuleMigrationOutcome,
+    RuleMutationOutcome,
+    RuleRunEffectRequest,
+    RuleRunExecutionOutcome,
+    RuleRunPreflightOutcome,
+    RuleTestOutcome,
+)
+from .jobs import result_row
+from .reducer import reduce, reduce_event
+from .render import workspace_header
+from .selectors import visible_messages
+from .state import (
+    ConfirmOverlay,
+    EditorOverlay,
+    MailPanel,
+    MenuOverlay,
+    MessageRef,
+    PaletteOverlay,
+    UiMode,
+    Workspace,
+    initial_state,
+)
+from .system import system_info
+
+
+class _JobResultBridge:
+    def __init__(self, runtime: TerminalRuntime, effect: Effect, request: RuleRunEffectRequest) -> None:
+        self.runtime = runtime
+        self.effect = effect
+        self.request = request
+        self._queue: Queue[JobProgressBatch] = Queue(maxsize=1)
+        self._rows = []
+        self._progress: dict[str, object] = {}
+
+    def add(self, folder: str, message: object, progress: object) -> None:
+        self._rows.append(result_row(folder, message, self.request.rules))
+        self._progress[folder] = progress
+        if len(self._rows) >= 100:
+            self._publish()
+
+    def finish(self) -> None:
+        if self._rows:
+            self._publish()
+
+    def _publish(self) -> None:
+        loop = self.runtime._event_loop
+        if loop is None:
+            raise RuntimeError("terminal event loop is unavailable")
+        batch = JobProgressBatch(
+            self.request.job_id or "",
+            tuple(self._rows),
+            tuple(self._progress.items()),
+        )
+        self._queue.put(batch)
+        self._rows.clear()
+        self._progress.clear()
+        loop.call_soon_threadsafe(self._drain)
+
+    def _drain(self) -> None:
+        try:
+            batch = self._queue.get_nowait()
+        except Empty:
+            return
+        self.runtime._dispatch_effect_event(
+            EffectEvent("jobs.rule-run.progress", self.request, self.effect.token, result=batch)
+        )
+
+
+class TerminalRuntime:
+    def __init__(
+        self,
+        session: AppSession,
+        *,
+        input=None,
+        output=None,
+        image_analysis_service=None,
+        remote_image_loader=None,
+    ) -> None:
+        self.session = session
+        self._event_loop = None
+        self._config_ledger_lock = Lock()
+        self._system_lock = RLock()
+        self.image_analysis_service = image_analysis_service
+        self.remote_image_loader = remote_image_loader
+        self._initial_width = output.get_size().columns if output is not None else 80
+        settings = session.settings
+        account_key = account_identity_key(settings) if settings is not None else ""
+        config_store = getattr(settings, "config_store", None)
+        self.state = replace(
+            initial_state(session.status.value, account_key=account_key),
+            routing_rules=session.routing_rules,
+            rules_error=session.rules_error_type,
+            config_store_folder=getattr(config_store, "folder", None),
+            rule_service_available=session.routing_rule_service is not None,
+            system_info=system_info(session),
+        )
+        self.actions = ACTION_SPECS
+        self._query_buffer = Buffer(history=None, multiline=False, on_text_changed=self._buffer_changed)
+        self._editor_buffer = Buffer(history=None, multiline=True, on_text_changed=self._buffer_changed)
+        self._query_control = BufferControl(self._query_buffer, focusable=True)
+        self._query_window = Window(self._query_control, height=1)
+        self._editor_control = BufferControl(self._editor_buffer, focusable=True)
+        self._editor_window = Window(self._editor_control, height=Dimension(min=1, max=6))
+        self._secret_buffer = Buffer(history=None, multiline=True, on_text_changed=self._buffer_changed)
+        self._secret_control = BufferControl(
+            self._secret_buffer,
+            input_processors=[PasswordProcessor()],
+            focusable=True,
+        )
+        self._secret_window = Window(self._secret_control, height=Dimension(min=1, max=6))
+        self._header_window = Window(FormattedTextControl(self._header, focusable=True), height=1)
+        self._status_window = Window(FormattedTextControl(self._status), height=1)
+        self._folder_control = FormattedTextControl(
+            self._folder_rows,
+            focusable=True,
+            show_cursor=False,
+            get_cursor_position=self._folder_cursor,
+        )
+        self._message_control = FormattedTextControl(
+            self._message_rows,
+            focusable=True,
+            show_cursor=False,
+            get_cursor_position=self._message_cursor,
+        )
+        self._detail_control = FormattedTextControl(
+            self._detail_rows,
+            focusable=True,
+            show_cursor=False,
+            get_cursor_position=self._detail_cursor,
+        )
+        self._rules_list_control = FormattedTextControl(
+            self._rules_list_rows,
+            focusable=True,
+            show_cursor=False,
+            get_cursor_position=self._rule_cursor,
+        )
+        self._rules_detail_control = FormattedTextControl(self._rules_detail_rows, focusable=True, show_cursor=False)
+        self._jobs_control = FormattedTextControl(self._jobs_rows, focusable=True, show_cursor=False)
+        self._config_ledger_control = FormattedTextControl(self._config_ledger_rows, focusable=True, show_cursor=False)
+        self._system_control = FormattedTextControl(self._system_rows, focusable=True, show_cursor=False)
+        self._folder_window = Window(self._folder_control, wrap_lines=False)
+        self._message_window = Window(self._message_control, wrap_lines=False)
+        self._jobs_window = Window(self._jobs_control, wrap_lines=False)
+        self._config_ledger_window = Window(self._config_ledger_control, wrap_lines=True)
+        self._system_window = Window(self._system_control, wrap_lines=True)
+        self._detail_window = Window(self._detail_control, wrap_lines=True)
+        self._rules_list_window = Window(
+            self._rules_list_control,
+            wrap_lines=False,
+            height=Dimension(min=3, preferred=8, max=12),
+        )
+        self._rules_detail_window = Window(self._rules_detail_control, wrap_lines=True)
+        self._footer_window = Window(FormattedTextControl(self._footer), height=1)
+        self._body = DynamicContainer(self._body_container)
+        self._root = HSplit([self._header_window, self._body, self._status_window, self._footer_window])
+        self.effects = EffectRunner(self._execute_effect, self._dispatch_effect_event)
+        self.key_bindings = self._build_key_bindings()
+        self.application = Application(
+            layout=Layout(self._root, focused_element=self._header_window),
+            key_bindings=self.key_bindings,
+            style=Style.from_dict(
+                {
+                    "header": "bold",
+                    "status": "",
+                    "muted": "dim",
+                    "panel.border.focused": "bold",
+                    "list.selected": "reverse",
+                    "list.dim": "dim",
+                    "footer": "",
+                    "warning": "bold",
+                    "error": "bold",
+                    "success": "bold",
+                }
+            ),
+            full_screen=True,
+            mouse_support=False,
+            enable_page_navigation_bindings=False,
+            min_redraw_interval=0.01,
+            input=input,
+            output=output,
+        )
+
+    def _buffer_changed(self, _buffer: Buffer) -> None:
+        if hasattr(self, "application"):
+            self.application.invalidate()
+
+    def _terminal_width(self) -> int:
+        if hasattr(self, "application"):
+            return self.application.output.get_size().columns
+        return self._initial_width
+
+    def _terminal_height(self) -> int:
+        if hasattr(self, "application"):
+            return self.application.output.get_size().rows
+        return 24
+
+    def _header(self):
+        return workspace_header(self.state, width=self._terminal_width())
+
+    def _folder_rows(self):
+        width = self._terminal_width()
+        panel_width = width // 2 if width >= 100 else width // 3 if width >= 70 else width
+        return folder_rows(
+            self.state,
+            width=max(panel_width, 10),
+            focused=self.state.mail_panel is MailPanel.FOLDERS,
+        )
+
+    def _message_rows(self):
+        width = self._terminal_width()
+        panel_width = width // 2 if width >= 100 else width // 3 if width >= 70 else width
+        return message_rows(
+            self.state,
+            width=max(panel_width, 10),
+            focused=self.state.mail_panel is MailPanel.MESSAGES,
+        )
+
+    def _detail_rows(self):
+        width = self._terminal_width()
+        panel_width = width // 2 if width >= 100 else width // 3 if width >= 70 else width
+        return detail_rows(self.state, width=max(panel_width, 10))
+
+    def _rules_list_rows(self):
+        width = self._terminal_width()
+        panel_width = width // 2 if width >= 100 else width
+        return rule_list_rows(self.state, width=max(panel_width, 10), focused=True)
+
+    def _rules_detail_rows(self):
+        width = self._terminal_width()
+        panel_width = width // 2 if width >= 100 else width
+        return rules_detail_rows(self.state, width=max(panel_width, 10))
+
+    def _jobs_rows(self):
+        return jobs_rows(self.state, width=max(self._terminal_width(), 10))
+
+    def _config_ledger_rows(self):
+        return config_ledger_rows(self.state, width=max(self._terminal_width(), 10))
+
+    def _system_rows(self):
+        return system_rows(self.state)
+
+    def _rule_cursor(self):
+        return Point(0, self.state.rule_index + 1)
+
+    def _folder_cursor(self):
+        return Point(0, self.state.folder_index + 1)
+
+    def _message_cursor(self):
+        return Point(0, self.state.message_index + 1)
+
+    def _detail_cursor(self):
+        return Point(0, self.state.detail_scroll)
+
+    def _normal_focus(self):
+        if self.state.workspace is Workspace.RULES:
+            return self._rules_list_window if self.state.rules_view == "list" else self._rules_detail_window
+        if self.state.workspace is Workspace.JOBS:
+            return self._jobs_window
+        if self.state.workspace is not Workspace.MAIL:
+            return self._header_window
+        return {
+            MailPanel.FOLDERS: self._folder_window,
+            MailPanel.MESSAGES: self._message_window,
+            MailPanel.DETAIL: self._detail_window,
+        }[self.state.mail_panel]
+
+    def _status(self):
+        width = self._terminal_width()
+        return status_line(self.state, width=width)
+
+    def _footer(self):
+        width = self._terminal_width()
+        return footer_fragments(self.state, width=width)
+
+    def _build_key_bindings(self) -> KeyBindings:
+        bindings = KeyBindings()
+        keys = dict.fromkeys(key for spec in self.actions for key in spec.keys)
+        for key in keys:
+            active = Condition(lambda key=key: action_for_key(key, self.state) is not None)
+            bindings.add(key, eager=True, filter=active)(self._handler_for(key))
+        return bindings
+
+    def _handler_for(self, key: str):
+        def handle(event) -> None:
+            spec = action_for_key(key, self.state)
+            if spec is None:
+                return
+            if spec.id == "palette.select":
+                self._select_palette_action()
+                return
+            if spec.id == "editor.submit":
+                self._dispatch_action(spec.id, self._active_editor_text())
+                return
+            if spec.id == "editor.save":
+                self._dispatch_action("editor.submit", self._active_editor_text())
+                return
+            if spec.id in {
+                "mail.detail.page-up",
+                "mail.detail.page-down",
+                "list.page-up",
+                "list.page-down",
+            }:
+                self._dispatch_action(spec.id, max(1, self._terminal_height() - 3))
+                return
+            self._dispatch_action(spec.id)
+
+        return handle
+
+    def _active_editor_text(self) -> str:
+        overlay = self.state.overlay
+        if isinstance(overlay, EditorOverlay) and overlay.secret:
+            return self._secret_buffer.text
+        return self._editor_buffer.text
+
+    def _dispatch_action(self, action_id: str, value: object = None) -> None:
+        was_mode = self.state.mode
+        if action_id == "mail.evaluate" and (
+            self.session.settings is None or self.session.analysis_service is None or not self.session.connected
+        ):
+            self.state = replace(self.state, status="Connect to IMAP before evaluating rules.")
+            self.application.invalidate()
+            return
+        if action_id == "mail.apply" and self.session.action_service is None:
+            self.state = replace(self.state, status="The message action service is unavailable.")
+            self.application.invalidate()
+            return
+        if action_id == "mail.open" and self.state.mail_panel is MailPanel.MESSAGES:
+            self.state = replace(self.state, highlighted_message=self._highlighted_ref())
+        transition = reduce(self.state, action_id, value)
+        self.state = transition.state
+        self._start_effects(transition.effects)
+        if transition.next_action:
+            self._dispatch_action(transition.next_action)
+        if was_mode is UiMode.NORMAL and self.state.mode is UiMode.EDIT:
+            overlay = self.state.overlay
+            if isinstance(overlay, EditorOverlay) and overlay.secret:
+                self._secret_buffer.text = overlay.initial_value
+                self._editor_buffer.text = ""
+                self.application.layout.focus(self._secret_window)
+            else:
+                self._editor_buffer.text = overlay.initial_value if isinstance(overlay, EditorOverlay) else ""
+                self._secret_buffer.text = ""
+                self.application.layout.focus(self._editor_window)
+        elif was_mode is UiMode.NORMAL and self.state.mode is UiMode.SEARCH:
+            self._query_buffer.text = ""
+            self.application.layout.focus(self._query_window)
+        elif self.state.mode is UiMode.NORMAL:
+            if was_mode is UiMode.EDIT:
+                self._editor_buffer.text = ""
+                self._secret_buffer.text = ""
+            elif was_mode is UiMode.SEARCH:
+                self._query_buffer.text = ""
+            self.application.layout.focus(self._normal_focus())
+        elif self.state.mode in {UiMode.HELP, UiMode.MENU, UiMode.CONFIRM}:
+            self.application.layout.focus(self._header_window)
+        if self.state.quitting:
+            self.application.exit()
+
+    def _highlighted_ref(self):
+        state = self.state
+        rows = visible_messages(state)
+        if not state.page.folder or state.page.uidvalidity is None or not 0 <= state.message_index < len(rows):
+            return None
+        summary = rows[state.message_index]
+
+        return MessageRef(state.account_key, state.page.folder, state.page.uidvalidity, summary.uid)
+
+    def _start_effects(self, effects: tuple[Effect, ...]) -> None:
+        for effect in effects:
+            self.effects.start(effect)
+
+    def _execute_effect(self, effect: Effect):
+        if effect.kind == "mail.list_folders":
+            return self.session.mail_service.list_folders(include_counts=False)
+        if effect.kind == "mail.folder_counts":
+            folders = tuple(effect.payload or ())
+            if not folders:
+                return {}
+            return self.session.mail_service.refresh_folder_counts(folders)
+        if effect.kind == "mail.list_messages":
+            folder, limit, offset, sort = effect.payload
+            return self.session.mail_service.list_messages(
+                folder,
+                limit=limit,
+                offset=offset,
+                sort=MessageSort(sort),
+            )
+        if effect.kind == "mail.get_message":
+            ref = effect.payload
+            return self.session.mail_service.get_message(ref.folder, ref.uid)
+        if effect.kind == "mail.evaluate":
+            request = effect.payload
+            if self.session.analysis_service is None:
+                raise RuntimeError("rule evaluation service is unavailable")
+            message = request.detail.item.message
+            if message is None:
+                raise RuntimeError("opened message is unavailable")
+            plan = self.session.analysis_service.analyze(request.detail.folder, message)
+            matcher_origins = tuple(
+                (matcher.id, matcher.origin.value)
+                for rule in self.session.routing_rules.rules
+                for matcher in rule.matchers
+            )
+            return EvaluationOutcome(request.ref, plan, matcher_origins)
+        if effect.kind == "mail.apply":
+            request = effect.payload
+            if self.session.action_service is None:
+                raise RuntimeError("message action service is unavailable")
+            receipt = self.session.action_service.apply(
+                request.plan,
+                uidvalidity=request.uidvalidity,
+                confirmed_by_user=True,
+                allow_delete=request.allow_delete,
+            )
+            return ApplyOutcome(request.ref, receipt)
+        if effect.kind == "mail.analyze_images":
+            request = effect.payload
+            message = request.detail.item.message
+            if message is None:
+                raise RuntimeError("opened message is unavailable")
+            report = self._image_service().analyze(message)
+            return ImageAnalysisOutcome(request.ref, report)
+        if effect.kind == "mail.analyze_remote_images":
+            request = effect.payload
+            message = request.detail.item.message
+            if message is None:
+                raise RuntimeError("opened message is unavailable")
+            images, fetch_skips = self._remote_loader().fetch_all(message.remote_images)
+            report = self._image_service().analyze(replace(message, images=images))
+            return ImageAnalysisOutcome(request.ref, report, len(images), tuple(fetch_skips))
+        if effect.kind.startswith("config.ledger."):
+            return self._execute_config_ledger_effect(effect)
+        if effect.kind.startswith("system."):
+            return self._execute_system_effect(effect)
+        if effect.kind.startswith("rules."):
+            return self._execute_rules_effect(effect)
+        if effect.kind.startswith("jobs."):
+            return self._execute_jobs_effect(effect)
+        if effect.kind in {"mail.create_folder", "mail.rename_folder", "mail.delete_folder"}:
+            if self.session.settings is None or not self.session.password:
+                raise RuntimeError("connected session required")
+            operation = FolderManagementOperation(self.session.settings)
+            if effect.kind == "mail.create_folder":
+                return operation.create(effect.payload, password=self.session.password)
+            if effect.kind == "mail.rename_folder":
+                return operation.rename(effect.payload, password=self.session.password)
+            if effect.kind == "mail.delete_folder":
+                return operation.delete_empty(effect.payload, password=self.session.password)
+        raise ValueError(f"Unsupported terminal effect: {effect.kind}")
+
+    def _config_ledger_call(self, operation, *, writable: bool = False):
+        from ..config_ledger import ConfigLedger
+        from ..config_mailbox import ConfigStoreMailbox
+
+        with self._system_lock, self._config_ledger_lock:
+            settings = self.session.settings
+            if settings is None or settings.config_store is None or not self.session.password:
+                raise RuntimeError("connected Config Ledger settings are unavailable")
+            store = settings.config_store
+            with ConfigStoreMailbox(
+                host=settings.imap.host,
+                port=settings.imap.port,
+                username=settings.imap.username,
+                password=self.session.password,
+                folder=store.folder,
+                max_file_bytes=store.max_file_bytes,
+                writable=writable,
+            ) as mailbox:
+                return operation(ConfigLedger(mailbox, store))
+
+    def _execute_config_ledger_effect(self, effect: Effect):
+        with self._system_lock:
+            return self._execute_config_ledger_effect_locked(effect)
+
+    def _execute_config_ledger_effect_locked(self, effect: Effect):
+        from .config_ledger import (
+            ConfigLedgerMutationOutcome,
+            ConfigLedgerTextOutcome,
+            ConfigLedgerToolsOutcome,
+            ConfigLedgerVersionsOutcome,
+            ConfigPullApplyRequest,
+            ConfigPullPreviewOutcome,
+            config_pull_token,
+            pull_preview_matches,
+            redact_config_diff,
+            redact_config_text,
+        )
+
+        if effect.kind == "config.ledger.load":
+            tools = self._config_ledger_call(lambda ledger: ledger.list_tools())
+            return ConfigLedgerToolsOutcome(tools)
+        if effect.kind == "config.ledger.versions":
+            tool = str(effect.payload)
+            versions = self._config_ledger_call(lambda ledger: ledger.list_versions(tool))
+            return ConfigLedgerVersionsOutcome(tool, versions)
+        if effect.kind == "config.ledger.text":
+            tool, version, action = effect.payload
+            if action == "view":
+                text = self._config_ledger_call(lambda ledger: ledger.cat(tool, version=version))
+                text = redact_config_text(text)
+                title = f"Snapshot: {tool} {version or 'current'}"
+            else:
+                text = self._config_ledger_call(lambda ledger: ledger.diff(tool, version=version))
+                text = redact_config_diff(text)
+                title = f"Diff: {tool} {version or 'current'}"
+            return ConfigLedgerTextOutcome(tool, title, text)
+        if effect.kind == "config.ledger.pull.preview":
+            request = effect.payload
+            preview = self._config_ledger_call(
+                lambda ledger: ledger.preview_pull(request.tool, version=request.version_id, to=request.target)
+            )
+            return ConfigPullPreviewOutcome(config_pull_token(preview), redact_config_diff(preview.diff))
+        if effect.kind == "config.ledger.push":
+            request = effect.payload
+            result = self._config_ledger_call(
+                lambda ledger: ledger.push(
+                    request.tool,
+                    request.path,
+                    allow_sensitive_plaintext=request.allow_sensitive_plaintext,
+                    resolve_conflict=request.resolve_conflict,
+                ),
+                writable=True,
+            )
+            tools = self._config_ledger_call(lambda ledger: ledger.list_tools())
+            status = (
+                "Config Ledger snapshot already current."
+                if not result.created
+                else f"Pushed snapshot {result.snapshot.version_id}."
+            )
+            return ConfigLedgerMutationOutcome(tools, status)
+        if effect.kind == "config.ledger.pull.apply":
+            request = effect.payload
+            if not isinstance(request, ConfigPullApplyRequest):
+                raise RuntimeError("Config Ledger pull confirmation is invalid")
+            token = request.token
+            preview = self._config_ledger_call(
+                lambda ledger: ledger.preview_pull(token.tool, version=token.version_id, to=token.target)
+            )
+            if not pull_preview_matches(token, preview):
+                raise RuntimeError("Config Ledger target or snapshot changed since preview")
+            result = self._config_ledger_call(
+                lambda ledger: ledger.apply_pull(preview, confirm_overwrite=True),
+                writable=True,
+            )
+            active = token.target.resolve() == self.session.config_path.expanduser().resolve()
+            tools = self._config_ledger_call(lambda ledger: ledger.list_tools())
+            if result.written and active:
+                with self._system_lock:
+                    self.session.reload()
+            message = (
+                "Config Ledger pull was already up to date."
+                if result.already_up_to_date
+                else f"Pulled snapshot to {result.target}."
+            )
+            info = system_info(self.session) if result.written and active else None
+            rules = self.session.routing_rules if result.written and active else None
+            return ConfigLedgerMutationOutcome(tools, message, info, rules)
+        raise ValueError(f"Unsupported Config Ledger effect: {effect.kind}")
+
+    def _execute_system_effect(self, effect: Effect):
+        from ..application.doctor import DoctorOperation
+        from ..config import render_settings, write_settings
+        from ..credential_service import configure_stored_credential, remove_stored_credential
+        from ..credentials import (
+            CredentialRef,
+            change_credential_vault_passphrase,
+            credential_backend_for,
+            credential_backend_for_storage,
+        )
+        from .system import (
+            ConnectRequest,
+            CredentialDeleteRequest,
+            CredentialSetRequest,
+            SetupRequest,
+            SystemOutcome,
+            VaultPassphraseRequest,
+            doctor_row,
+            system_info,
+        )
+
+        kind = effect.kind.removeprefix("system.")
+        request = effect.payload
+        if effect.kind == "system.doctor":
+            with self._system_lock:
+                if self.session.settings is None or not self.session.connected or not self.session.password:
+                    raise RuntimeError("connected session required for Doctor")
+                operation = DoctorOperation(self.session.settings)
+                results = tuple(
+                    doctor_row(operation.run(item, password=self.session.password)) for item in effect.payload
+                )
+            return results
+        try:
+            with self._system_lock:
+                if effect.kind == "system.connect":
+                    secret = request.secret if isinstance(request, ConnectRequest) else None
+                    self.session.connect(secret)
+                    message = "Connected to IMAP."
+                elif effect.kind == "system.disconnect":
+                    self.session.disconnect()
+                    message = "Disconnected from IMAP."
+                elif effect.kind == "system.reload":
+                    self.session.reload()
+                    message = f"Local configuration reloaded: {self.session.status.value}."
+                elif effect.kind == "system.setup.save":
+                    if not isinstance(request, SetupRequest):
+                        raise RuntimeError("configuration setup request is invalid")
+                    write_settings(request.settings, request.config_path, overwrite=request.overwrite)
+                    self.session.reload(request.config_path)
+                    message = f"Configuration saved and reloaded: {self.session.status.value}."
+                elif effect.kind == "system.credentials.set":
+                    if not isinstance(request, CredentialSetRequest) or self.session.settings is None:
+                        raise RuntimeError("credential setup request is invalid")
+                    settings = self.session.settings
+                    backend = credential_backend_for_storage(
+                        request.storage,
+                        vault_path=settings.imap.auth.vault_path,
+                        vault_min_passphrase_length=settings.imap.auth.vault_min_passphrase_length,
+                    )
+                    ref = CredentialRef(settings.imap.host, settings.imap.port, settings.imap.username)
+                    configure_stored_credential(
+                        config_path=self.session.config_path,
+                        config=settings,
+                        backend=backend,
+                        ref=ref,
+                        password=request.password,
+                        passphrase=request.passphrase,
+                        replace=request.replace,
+                    )
+                    self.session.reload()
+                    message = "Credential stored. The session is disconnected and ready to connect."
+                elif effect.kind == "system.credentials.delete":
+                    if not isinstance(request, CredentialDeleteRequest) or self.session.settings is None:
+                        raise RuntimeError("credential deletion request is invalid")
+                    settings = self.session.settings
+                    auth = settings.imap.auth
+                    backend = credential_backend_for(
+                        auth.source,
+                        vault_path=auth.vault_path,
+                        vault_min_passphrase_length=auth.vault_min_passphrase_length,
+                    )
+                    ref = CredentialRef(settings.imap.host, settings.imap.port, settings.imap.username)
+                    deleted = remove_stored_credential(
+                        config_path=self.session.config_path,
+                        config=settings,
+                        backend=backend,
+                        ref=ref,
+                        passphrase=request.passphrase,
+                    )
+                    self.session.reload()
+                    message = "Stored credential deleted." if deleted else "No stored credential was deleted."
+                elif effect.kind == "system.vault.passphrase":
+                    if not isinstance(request, VaultPassphraseRequest) or self.session.settings is None:
+                        raise RuntimeError("vault passphrase request is invalid")
+                    auth = self.session.settings.imap.auth
+                    change_credential_vault_passphrase(
+                        request.old_passphrase,
+                        request.new_passphrase,
+                        vault_path=auth.vault_path,
+                        min_passphrase_length=auth.vault_min_passphrase_length,
+                    )
+                    self.session.reload()
+                    message = "Vault passphrase changed. The session is disconnected."
+                elif effect.kind == "system.effective-config":
+                    if self.session.settings is None:
+                        raise RuntimeError("configuration is unavailable")
+                    return SystemOutcome(
+                        kind,
+                        True,
+                        system_info(self.session),
+                        "Effective configuration loaded. Credentials are stored separately.",
+                        render_settings(self.session.settings),
+                        self.session.routing_rules,
+                    )
+                else:
+                    raise ValueError(f"Unsupported System effect: {effect.kind}")
+            return SystemOutcome(
+                kind,
+                True,
+                system_info(self.session),
+                message,
+                routing_rules=self.session.routing_rules,
+            )
+        except Exception as exc:
+            return SystemOutcome(
+                kind,
+                False,
+                system_info(self.session),
+                f"{kind.replace('.', ' ').capitalize()} failed ({type(exc).__name__}).",
+                routing_rules=self.session.routing_rules,
+            )
+        finally:
+            if hasattr(request, "clear"):
+                request.clear()
+
+    def _execute_rules_effect(self, effect: Effect):
+        from ..application.rules import (
+            LearningHistoryOperation,
+            MatcherManagementOperation,
+            RuleLearningOperation,
+            RuleMigrationOperation,
+        )
+
+        service = self.session.routing_rule_service
+        if service is None:
+            raise RuntimeError("routing rules service is unavailable")
+        if effect.kind == "rules.mutate":
+            request = effect.payload
+            operation = request.operation
+            if operation == "rule.add":
+                result = service.add(request.replacement)
+            elif operation == "rule.update":
+                result = service.update(request.rule_id, request.replacement)
+            elif operation == "rule.toggle":
+                rule = next(rule for rule in service.load().rules if rule.id == request.rule_id)
+                result = service.set_enabled(rule.id, not rule.enabled)
+            elif operation == "rule.move":
+                result = service.move(request.rule_id, request.offset)
+            elif operation == "rule.remove":
+                result = service.remove(request.rule_id)
+            else:
+                account_key = account_identity_key(self.session.settings) if self.session.settings else "default"
+                manager = MatcherManagementOperation(service, account_key=account_key)
+                if operation == "matcher.add":
+                    result = manager.add(request.rule_id, request.replacement.id, request.replacement.match)
+                elif operation == "matcher.update":
+                    result = manager.update(
+                        request.rule_id,
+                        request.matcher_id,
+                        request.replacement.id,
+                        request.replacement.match,
+                        enabled=request.replacement.enabled,
+                    )
+                elif operation == "matcher.toggle":
+                    matcher = next(
+                        item.matcher for item in manager.list(request.rule_id) if item.matcher.id == request.matcher_id
+                    )
+                    result = manager.set_enabled(request.rule_id, request.matcher_id, not matcher.enabled)
+                elif operation == "matcher.remove":
+                    result = manager.remove(request.rule_id, request.matcher_id, suppress=request.suppress)
+                elif operation == "matcher.revalidate":
+                    result = manager.revalidate(request.rule_id, request.matcher_id)
+                elif operation == "matcher.convert":
+                    result = manager.convert_to_manual(request.rule_id, request.matcher_id)
+                else:
+                    raise ValueError(f"Unsupported rules mutation: {operation}")
+            self._sync_rules(result.rules)
+            return RuleMutationOutcome(result.rules, result.changed_rule_id, result.detail)
+        if effect.kind == "rules.test":
+            request = effect.payload
+            if self.session.settings is None:
+                raise RuntimeError("configuration is unavailable for rule testing")
+            message = request.detail.item.message
+            if message is None:
+                raise RuntimeError("opened message is unavailable")
+            from ..application.rule_run import RuleEvaluationOperation
+
+            plan = RuleEvaluationOperation(self.session.settings, request.rules).evaluate(
+                request.detail.folder,
+                message,
+                rule_scope=request.rule_id,
+            )
+            return RuleTestOutcome(request.ref, plan)
+        if effect.kind == "rules.learn.propose":
+            request = effect.payload
+            message = request.detail.item.message
+            if message is None:
+                raise RuntimeError("opened message is unavailable")
+            preview = RuleLearningOperation().propose(
+                message,
+                folder=request.detail.folder,
+                target_rule_id=request.rule_id,
+                existing_rules=request.rules,
+            )
+            return RuleLearningOutcome(request.ref, preview)
+        if effect.kind == "rules.learn.save":
+            request = effect.payload
+            preview = request.preview
+            result = RuleLearningOperation().save(
+                preview,
+                service,
+                accept_review=preview.status == "review",
+            )
+            self._sync_rules(result.rules)
+            return RuleLearningSaveOutcome(request.ref, result.rules, result.changed_rule_id, result.detail)
+        if effect.kind == "rules.migration.preview":
+            return RuleMigrationOutcome(RuleMigrationOperation(service.path).preview())
+        if effect.kind == "rules.migration.apply":
+            request = effect.payload
+            result = RuleMigrationOperation(service.path).apply(
+                request.preview,
+                allow_delete=request.allow_delete,
+            )
+            self._sync_rules(result.rules)
+            return RuleMigrationApplyOutcome(result.rules, f"Migrated {len(result.rules.rules)} rule(s).")
+        if effect.kind == "rules.history":
+            request = effect.payload
+            account_key = account_identity_key(self.session.settings) if self.session.settings else "default"
+            records = LearningHistoryOperation(account_key).history(request.rule_id, limit=100)
+            return RuleHistoryOutcome(request.rule_id, records)
+        if effect.kind == "rules.clear-suppression":
+            request = effect.payload
+            rules = service.load()
+            rule = next(rule for rule in rules.rules if rule.id == request.rule_id)
+            account_key = account_identity_key(self.session.settings) if self.session.settings else "default"
+            operation = LearningHistoryOperation(account_key)
+            return operation.clear_suppression(
+                rule_id=request.rule_id,
+                classification_fingerprint=rule.classification_fingerprint(rules.default_match_at),
+                candidate_fingerprint=request.candidate_fingerprint,
+            )
+        raise ValueError(f"Unsupported rules effect: {effect.kind}")
+
+    def _execute_jobs_effect(self, effect: Effect):
+        if effect.kind == "jobs.stop":
+            stop_event = effect.payload
+            if not hasattr(stop_event, "set"):
+                raise RuntimeError("job stop signal is unavailable")
+            stop_event.set()
+            return None
+
+        if effect.kind.startswith("jobs.progress."):
+            if self.session.settings is None:
+                raise RuntimeError("configuration is unavailable for progress browsing")
+            from ..application.progress import ProgressOperation
+
+            operation = ProgressOperation(self.session.settings)
+            if effect.kind == "jobs.progress.load":
+                runs = operation.list_runs(limit=1000)
+                return ProgressRunsOutcome(runs, str(operation.path))
+            if effect.kind == "jobs.progress.inspect":
+                run_id = str(effect.payload)
+                results = operation.results(run_id, limit=501)
+                return ProgressInspectOutcome(run_id, results[:500], limit_reached=len(results) > 500)
+            if effect.kind == "jobs.progress.errors":
+                run_id = str(effect.payload)
+                errors = operation.errors(run_id, limit=501)
+                return ProgressErrorsOutcome(run_id, errors[:500], limit_reached=len(errors) > 500)
+            if effect.kind == "jobs.progress.reset":
+                folder = str(effect.payload)
+                return ProgressResetOutcome(folder, operation.reset_folder(folder))
+
+        if effect.kind == "jobs.rule-run.preflight":
+            payload = effect.payload
+            if not isinstance(payload, RuleRunEffectRequest):
+                raise RuntimeError("rule-run preflight request is invalid")
+            if self.session.settings is None or not self.session.connected or not self.session.password:
+                raise RuntimeError("connected session required for rule-run preflight")
+            from ..application.rule_run import RuleRunOperation
+            from ..mailbox import ProcessingMailbox
+            from ..preflight import preflight_source
+
+            operation = RuleRunOperation(self.session.settings, payload.rules)
+            preflight = operation.preflight(payload.request)
+            delete_required = any(folder.requires_delete for folder in preflight.folders)
+            summary = tuple(
+                f"{folder.folder}: destinations {', '.join(folder.destinations) or 'none'}; "
+                f"DELETE {'required' if folder.requires_delete else 'not required'}"
+                for folder in preflight.folders
+            )
+            blocked = []
+            if getattr(payload.request, "apply", False):
+                for folder in preflight.folders:
+                    result = preflight_source(
+                        self.session.settings,
+                        folder.folder,
+                        password=self.session.password,
+                        destinations=folder.destinations,
+                        requires_delete=folder.requires_delete,
+                        deep_probe=False,
+                        mailbox_factory=ProcessingMailbox,
+                    )
+                    if result.ok:
+                        continue
+                    if not result.opened:
+                        reason = "could not open the source read-only"
+                    elif result.missing_capabilities:
+                        capabilities = ", ".join(
+                            item.decode("ascii", errors="replace") for item in result.missing_capabilities
+                        )
+                        reason = f"missing required IMAP capabilities: {capabilities}"
+                    elif any(exists is not True for _destination, exists in result.destinations):
+                        reason = "one or more move destinations do not exist or could not be verified"
+                    else:
+                        reason = "read-only mailbox preflight failed"
+                    blocked.append(f"{folder.folder}: {reason}")
+            return RuleRunPreflightOutcome(
+                payload.request_id,
+                preflight.destinations,
+                delete_required,
+                summary,
+                "; ".join(blocked) or None,
+            )
+
+        if effect.kind == "jobs.rule-run.execute":
+            payload = effect.payload
+            if not isinstance(payload, RuleRunEffectRequest) or payload.job_id is None or payload.cancel_event is None:
+                raise RuntimeError("rule-run job request is invalid")
+            if self.session.settings is None or not self.session.connected or not self.session.password:
+                raise RuntimeError("connected session required for rule run")
+            if self._event_loop is None:
+                raise RuntimeError("terminal event loop is unavailable")
+            from ..application.rule_run import RuleRunOperation
+
+            operation = RuleRunOperation(self.session.settings, payload.rules)
+            bridge = _JobResultBridge(self, effect, payload)
+            try:
+                result = operation.run(
+                    payload.request,
+                    password=self.session.password,
+                    on_result=bridge.add,
+                    should_stop=payload.cancel_event.is_set,
+                )
+            finally:
+                bridge.finish()
+            return RuleRunExecutionOutcome(payload.job_id, result)
+
+        raise ValueError(f"Unsupported Jobs effect: {effect.kind}")
+
+    def _sync_rules(self, rules) -> None:
+        self.session.routing_rules = rules
+        if self.session.analysis_service is not None:
+            self.session.analysis_service.set_rules(rules)
+        if self.session.action_service is not None:
+            self.session.action_service.set_rules(rules)
+
+    def _image_service(self):
+        if self.image_analysis_service is None:
+            from ..image_analysis import ImageAnalysisService
+
+            self.image_analysis_service = ImageAnalysisService()
+        return self.image_analysis_service
+
+    def _remote_loader(self):
+        if self.remote_image_loader is None:
+            from ..remote_images import RemoteImageLoader
+
+            self.remote_image_loader = RemoteImageLoader()
+        return self.remote_image_loader
+
+    def _dispatch_effect_event(self, event: EffectEvent) -> None:
+        transition = reduce_event(self.state, event)
+        self.state = transition.state
+        self._start_effects(transition.effects)
+        self.application.invalidate()
+
+    def _body_container(self):
+        width = self._terminal_width()
+        if self.state.mode is UiMode.HELP:
+            return Window(FormattedTextControl(lambda: help_fragments(self.state)), wrap_lines=False)
+        if self.state.mode is UiMode.SEARCH:
+            return HSplit(
+                [
+                    Window(FormattedTextControl(self._palette_rows), wrap_lines=False),
+                    Window(FormattedTextControl(lambda: [("class:header", " : ")]), height=1),
+                    self._query_window,
+                ]
+            )
+        if self.state.mode is UiMode.EDIT:
+            overlay = self.state.overlay
+            return HSplit(
+                [
+                    Window(FormattedTextControl(lambda: editor_prompt(overlay))),
+                    (
+                        self._secret_window
+                        if isinstance(overlay, EditorOverlay) and overlay.secret
+                        else self._editor_window
+                    ),
+                ]
+            )
+        if self.state.mode is UiMode.MENU and isinstance(self.state.overlay, MenuOverlay):
+            return Window(FormattedTextControl(lambda: menu_fragments(self.state.overlay)), wrap_lines=False)
+        if self.state.mode is UiMode.CONFIRM and isinstance(self.state.overlay, ConfirmOverlay):
+            return Window(FormattedTextControl(lambda: confirm_fragments(self.state.overlay)), wrap_lines=False)
+        return self._workspace_container(width)
+
+    def _palette_rows(self):
+        actions = matching_actions(self._query_buffer.text, self.state)
+        overlay = self.state.overlay
+        selected = overlay.selected_index if isinstance(overlay, PaletteOverlay) else 0
+        fragments = [("class:header", " COMMAND PALETTE\n")]
+        for index, action in enumerate(actions):
+            style = "class:list.selected" if index == selected else ""
+            fragments.append(
+                (
+                    style,
+                    f"{'>' if index == selected else ' '} {action.label}  [{', '.join(action.keys)}]  {action.id}\n",
+                )
+            )
+        if not actions:
+            fragments.append(("class:muted", " No matching actions.\n"))
+        fragments.append(("class:muted", "\n Type to search · j/k move · Enter run · Esc close"))
+        return fragments
+
+    def _select_palette_action(self) -> None:
+        actions = matching_actions(self._query_buffer.text, self.state)
+        if not actions:
+            self.state = replace(self.state, status="No matching command.")
+            self.application.invalidate()
+            return
+        overlay = self.state.overlay
+        selected = overlay.selected_index if isinstance(overlay, PaletteOverlay) else 0
+        selected = min(selected, len(actions) - 1)
+        action_id = actions[selected].id
+        self.state = replace(self.state, mode=UiMode.NORMAL, overlay=None)
+        self._query_buffer.text = ""
+        self._dispatch_action(action_id)
+
+    def _workspace_container(self, width: int):
+        if self.state.workspace is Workspace.MAIL:
+            if width >= 100:
+                left = HSplit([self._folder_window, self._message_window])
+                return VSplit([left, self._detail_window], padding=1)
+            if width >= 70:
+                return VSplit(
+                    [self._folder_window, self._message_window, self._detail_window],
+                    padding=1,
+                )
+            if self.state.mail_panel is MailPanel.FOLDERS:
+                return self._folder_window
+            if self.state.mail_panel is MailPanel.MESSAGES:
+                return self._message_window
+            return self._detail_window
+        if self.state.workspace is Workspace.RULES:
+            if self.state.rules_view != "list":
+                return self._rules_detail_window
+            if width >= 100:
+                return VSplit([self._rules_list_window, self._rules_detail_window], padding=1)
+            return HSplit([self._rules_list_window, self._rules_detail_window])
+        if self.state.workspace is Workspace.JOBS:
+            return self._jobs_window
+        if self.state.workspace is Workspace.CONFIG_LEDGER:
+            return self._config_ledger_window
+        if self.state.workspace is Workspace.SYSTEM:
+            return self._system_window
+        raise ValueError(f"Unsupported terminal workspace: {self.state.workspace}")
+
+    async def run_async(self):
+        self._event_loop = asyncio.get_running_loop()
+        self.application.layout.focus(self._normal_focus())
+        if self.session.connected:
+            self._dispatch_action("mail.refresh")
+        try:
+            return await self.application.run_async()
+        finally:
+            await self.effects.close()
+
+    def run(self) -> None:
+        asyncio.run(self.run_async())
+
+    def close(self) -> None:
+        self.session.close()
+
+
+def run(config: Path) -> None:
+    session = AppSession(config)
+    session.load_local()
+    runtime = TerminalRuntime(session)
+    try:
+        runtime.run()
+    finally:
+        runtime.close()
