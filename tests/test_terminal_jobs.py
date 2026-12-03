@@ -40,7 +40,6 @@ from imapledger.terminal.jobs import (
     result_row,
 )
 from imapledger.terminal.reducer import reduce, reduce_event
-from imapledger.terminal.rule_run_editor import parse_rule_run_editor, rule_run_editor_text
 from imapledger.terminal.state import (
     ConfirmOverlay,
     RequestToken,
@@ -62,30 +61,13 @@ def _connected_state() -> WorkbenchState:
     )
 
 
-def test_rule_run_editor_round_trips_multi_folder_options() -> None:
-    request = parse_rule_run_editor(
-        'folders = ["INBOX", "Archive"]\n'
-        "apply = true\n"
-        'limit = ""\n'
-        'sort = "newest"\n'
-        'rule_scope = "priority"\n'
-        "new_run = true\n"
-        "retry_errors = false\n"
-    )
-
-    assert request.folders == ("INBOX", "Archive")
-    assert request.apply is True
-    assert request.limit is None
-    assert request.sort == "newest"
-    assert request.rule_scope == "priority"
-    assert request.new_run is True
-    assert parse_rule_run_editor(rule_run_editor_text(request)).folders == ("INBOX", "Archive")
 
 
 def test_preview_shortcut_preflights_then_creates_a_tracked_job() -> None:
     state = _connected_state()
     assert action_for_key("x", state).id == "mail.preview-rules"
     assert action_for_key("X", state).id == "mail.rule-run"
+    assert action_for_key("X", state).label == "Run rules…"
     transition = reduce(_connected_state(), "mail.preview-rules")
 
     assert transition.effects[0].kind == "jobs.rule-run.preflight"
@@ -583,7 +565,7 @@ def test_saved_result_pages_reach_first_last_and_keep_only_finite_rows() -> None
     rendered = "".join(text for _style, text in jobs_rows(last_page, width=120, height=30))
     assert "Stored results 901–1,000 of 1,000" in rendered
 
-    first_action = action_for_key("g", last_page)
+    first_action = action_for_key("gg", last_page)
     assert first_action.id == "jobs.page.first"
     first_request = reduce(last_page, first_action.id)
     assert first_request.effects[0].payload.offset == 0

@@ -79,6 +79,7 @@ class MailMessage:
     attachment_count: int = 0
     images: tuple[MailImage, ...] = ()
     remote_images: tuple[RemoteImageRef, ...] = ()
+    mime_structure: tuple[str, ...] = ()
 
     @property
     def image_count(self) -> int:
@@ -101,6 +102,7 @@ class MailMessage:
 
 def parse_message(uid: int, raw: bytes, *, max_body_chars: int, size_bytes: int | None = None) -> MailMessage:
     msg = BytesParser(policy=policy.default).parsebytes(raw)
+    mime_structure = _mime_structure(msg)
     sender = _decode_header_value(msg.get("From", ""))
     from_display_name, from_address = _first_mailbox(sender)
     body, link_domains, body_source, attachment_count, images, remote_images = _extract_body(
@@ -141,6 +143,7 @@ def parse_message(uid: int, raw: bytes, *, max_body_chars: int, size_bytes: int 
         attachment_count=attachment_count,
         images=images,
         remote_images=remote_images,
+        mime_structure=mime_structure,
     )
 
 
@@ -337,6 +340,27 @@ def _url_hostname(value: str) -> str | None:
         return parsed.hostname.rstrip(".").encode("idna").decode("ascii").lower() or None
     except (UnicodeError, ValueError):
         return None
+
+
+def _mime_structure(msg: Message) -> tuple[str, ...]:
+    rows: list[str] = []
+
+    def visit(part: Message, depth: int) -> None:
+        content_type = part.get_content_type().lower()
+        filename = part.get_filename()
+        disposition = part.get_content_disposition()
+        description = content_type
+        if filename:
+            description += f" · {filename}"
+        if disposition == "attachment":
+            description += " · attachment"
+        rows.append(f"{'  ' * depth}{description}")
+        if part.is_multipart():
+            for child in part.iter_parts():
+                visit(child, depth + 1)
+
+    visit(msg, 0)
+    return tuple(rows)
 
 
 def _extract_body(

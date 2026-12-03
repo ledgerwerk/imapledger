@@ -13,7 +13,7 @@ def help_fragments(state: WorkbenchState) -> StyleAndTextTuples:
         if spec.group != current_group:
             current_group = spec.group
             fragments.append(("class:header", f"\n {current_group}\n"))
-        fragments.append(("", f" {', '.join(spec.keys):<12} {spec.label}\n"))
+        fragments.append(("", f" {', '.join(spec.display_keys):<12} {spec.label}\n"))
     fragments.append(("class:header", "\n Safety\n"))
     fragments.append(("class:muted", " c evaluates the opened message.\n"))
     fragments.append(("class:muted", " e explains the current result without re-evaluation.\n"))

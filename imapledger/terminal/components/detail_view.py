@@ -6,69 +6,117 @@ from prompt_toolkit.formatted_text import StyleAndTextTuples
 
 from ...routing_models import RoutingPlan
 from ..sanitize import terminal_line, terminal_safe, truncate_display_width
-from ..state import MailPanel, WorkbenchState
+from ..state import MailPanel, MessageSection, WorkbenchState
 
 if TYPE_CHECKING:
     from ...image_analysis import ImageAnalysisReport
     from ...message import MailMessage
 
-_TABS = ("body", "decision", "images", "headers")
-
-
 def detail_rows(state: WorkbenchState, *, width: int) -> StyleAndTextTuples:
     title_style = "class:panel.title.focused" if state.mail_panel is MailPanel.DETAIL else "class:panel.title"
-    fragments: StyleAndTextTuples = [(title_style, " MESSAGE DETAIL ·")]
-    for tab in _TABS:
-        style = "class:list.selected" if state.detail_view == tab else "class:muted"
-        fragments.append((style, f" {tab.title()}"))
-    fragments.append(("class:header", "\n"))
+    fragments: StyleAndTextTuples = [(title_style, " MESSAGE DETAIL\n")]
     detail = state.opened_detail
     if detail is None:
-        fragments.append(("class:muted", "\n Open a message with Enter. Browsing does not mark mail read.\n"))
+        fragments.append(("class:muted", " Open a message with Enter. Browsing does not mark mail read.\n"))
         return fragments
     message = detail.item.message
     if message is None:
-        fragments.append(("class:warning", "\n Message body is unavailable.\n"))
+        fragments.append(("class:warning", " Message body is unavailable.\n"))
         return fragments
-    if state.detail_view == "body":
-        fragments.extend(
-            [
-                ("class:status", f" From: {truncate_display_width(terminal_line(message.sender), width - 8)}\n"),
-                ("class:status", f" Date: {truncate_display_width(terminal_line(message.date), width - 8)}\n"),
-                ("class:status", f" Subject: {truncate_display_width(terminal_line(message.subject), width - 11)}\n\n"),
-                ("", terminal_safe(message.body) + "\n"),
-            ]
-        )
-        if message.body_truncated:
-            fragments.append(("class:muted", "\n [Body truncated by the configured message limit.]"))
-    elif state.detail_view == "decision":
-        fragments.extend(_decision_rows(state))
-    elif state.detail_view == "images":
-        fragments.extend(_image_rows(state, message))
-    else:
-        headers = (
-            ("From", message.sender_header or message.sender),
-            ("Reply-To", message.reply_to),
-            ("Sender", message.sender_header),
-            ("Return-Path", message.return_path),
-            ("To", ", ".join(message.recipients)),
-            ("Date", message.date),
-            ("Subject", message.subject),
-            ("Message-ID", message.message_id),
-            ("List-ID", message.list_id),
-            ("List-Unsubscribe", ", ".join(message.list_unsubscribe)),
-            ("Precedence", message.precedence),
-            ("Auto-Submitted", message.auto_submitted),
-            ("Authentication-Results", "; ".join(message.authentication_results_raw)),
-            ("Received-SPF", "; ".join(message.received_spf_raw)),
-            ("DKIM-Signature", "; ".join(message.dkim_signatures)),
-            ("X-Spam-Flag", message.x_spam_flag),
-            ("X-Spam-Status", message.x_spam_status),
-            ("X-Spam-Score", message.x_spam_score),
-        )
-        fragments.extend(("", f" {name}: {terminal_line(value)}\n") for name, value in headers if value)
+
+    header_fields = (("From", message.sender), ("Date", message.date), ("Subject", message.subject))
+    for name, value in header_fields:
+        if value:
+            value_width = max(width - len(name) - 3, 1)
+            fragments.append(
+                ("class:status", f" {name}: {truncate_display_width(terminal_line(value), value_width)}\n")
+            )
+    fragments.append(("", "\n"))
+
+    focused_section = MessageSection(state.detail_view)
+    for section in MessageSection:
+        expanded = section in state.expanded_detail_sections
+        if section is focused_section:
+            style = "class:detail.section.focused"
+        elif expanded:
+            style = "class:header"
+        else:
+            style = "class:muted"
+        marker = "▾" if expanded else "▸"
+        fragments.append((style, f" {marker} {_section_title(section, message)}\n"))
+        if not expanded:
+            continue
+        if section is MessageSection.BODY:
+            fragments.extend(_body_rows(message))
+        elif section is MessageSection.DECISION:
+            fragments.extend(_decision_rows(state))
+        elif section is MessageSection.IMAGES:
+            fragments.extend(_image_rows(state, message))
+        elif section is MessageSection.HEADERS:
+            fragments.extend(_header_rows(message))
+        else:
+            fragments.extend(_mime_rows(message))
     return fragments
 
+
+def detail_cursor_row(state: WorkbenchState, *, width: int) -> int:
+    line = 0
+    for style, text in detail_rows(state, width=width):
+        if style == "class:detail.section.focused":
+            return line + state.detail_scroll
+        line += text.count("\n")
+    return 0
+
+
+def _section_title(section: MessageSection, message: MailMessage) -> str:
+    if section is MessageSection.BODY:
+        source_label = {
+            "plain": "plain text",
+            "html": "HTML → safe text",
+        }.get(message.body_source, "unavailable")
+        return f"Body · {source_label}"
+    if section is MessageSection.IMAGES:
+        return f"Images ({len(message.images)} embedded, {len(message.remote_images)} remote)"
+    return section.value.title()
+
+
+def _body_rows(message: MailMessage) -> StyleAndTextTuples:
+    fragments: StyleAndTextTuples = [("", terminal_safe(message.body) + "\n")]
+    if message.body_truncated:
+        fragments.append(("class:muted", " [Body truncated by the configured message limit.]\n"))
+    return fragments
+
+
+def _header_rows(message: MailMessage) -> StyleAndTextTuples:
+    headers = (
+        ("From", message.sender_header or message.sender),
+        ("Reply-To", message.reply_to),
+        ("Sender", message.sender_header),
+        ("Return-Path", message.return_path),
+        ("To", ", ".join(message.recipients)),
+        ("Date", message.date),
+        ("Subject", message.subject),
+        ("Message-ID", message.message_id),
+        ("List-ID", message.list_id),
+        ("List-Unsubscribe", ", ".join(message.list_unsubscribe)),
+        ("Precedence", message.precedence),
+        ("Auto-Submitted", message.auto_submitted),
+        ("Authentication-Results", "; ".join(message.authentication_results_raw)),
+        ("Received-SPF", "; ".join(message.received_spf_raw)),
+        ("DKIM-Signature", "; ".join(message.dkim_signatures)),
+        ("X-Spam-Flag", message.x_spam_flag),
+        ("X-Spam-Status", message.x_spam_status),
+        ("X-Spam-Score", message.x_spam_score),
+    )
+    return [("", f" {name}: {terminal_line(value)}\n") for name, value in headers if value]
+
+
+def _mime_rows(message: MailMessage) -> StyleAndTextTuples:
+    if not message.mime_structure:
+        return [("class:muted", " MIME structure unavailable.\n")]
+    fragments: StyleAndTextTuples = [("", f" {terminal_line(part)}\n") for part in message.mime_structure]
+    fragments.append(("class:muted", " Raw message source is not displayed.\n"))
+    return fragments
 
 def _decision_rows(state: WorkbenchState) -> StyleAndTextTuples:
     if state.evaluation_running:

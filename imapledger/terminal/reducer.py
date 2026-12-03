@@ -5,7 +5,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from ..application.folders import FolderCreateRequest, FolderDeleteRequest, FolderRenameRequest
-from ..mailbox import FolderInfo
+from ..mailbox import FolderInfo, UnsafeMailboxOperation
 from ..routing_actions import RuleAction
 from ..routing_config import render_routing_rules
 from ..routing_models import (
@@ -50,6 +50,13 @@ from .events import (
     RuleTestOutcome,
     RuleTestRequest,
 )
+from .folder_form import (
+    FolderCreateOverlay,
+    FolderRenameOverlay,
+    create_folder_overlay,
+    folder_form_request,
+    rename_folder_overlay,
+)
 from .jobs import (
     JOB_LIVE_VISIBLE_ROWS,
     PROGRESS_RESULT_PAGE_SIZE,
@@ -59,7 +66,6 @@ from .jobs import (
     timestamp_now,
 )
 from .rule_editor import matcher_editor_text, parse_matcher_editor, parse_rule_editor, rule_editor_text
-from .rule_run_editor import parse_rule_run_editor
 from .rule_run_form import RULE_RUN_FIELDS, RuleRunDraft, RuleRunOverlay
 from .selectors import apply_unavailable_reason, visible_messages
 from .state import (
@@ -68,6 +74,7 @@ from .state import (
     MailPanel,
     MenuOverlay,
     MessageRef,
+    MessageSection,
     PageState,
     PaletteOverlay,
     RequestToken,
@@ -75,6 +82,7 @@ from .state import (
     WorkbenchState,
     Workspace,
 )
+from .viewports import Viewport
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,9 +119,15 @@ def _token(
     )
 
 
-def _load_page(state: WorkbenchState, page: PageState) -> Transition:
+def _load_page(
+    state: WorkbenchState,
+    page: PageState,
+    *,
+    server_search_query: str | None = None,
+) -> Transition:
     if state.connection_status != "CONNECTED" or not page.folder:
         return Transition(replace(state, status="Connect to IMAP and select a folder first."))
+    server_search_query = state.server_search_query if server_search_query is None else server_search_query
     folder_generation = state.folder_generation + 1
     message_generation = state.message_generation + 1
     evaluation_generation = state.evaluation_generation + 1
@@ -126,6 +140,7 @@ def _load_page(state: WorkbenchState, page: PageState) -> Transition:
         mail_panel=MailPanel.MESSAGES,
         selected_folder=page.folder,
         page=page,
+        server_search_query=server_search_query,
         folder_generation=folder_generation,
         message_generation=message_generation,
         evaluation_generation=evaluation_generation,
@@ -143,14 +158,20 @@ def _load_page(state: WorkbenchState, page: PageState) -> Transition:
         highlighted_message=None,
         opened_message=None,
         opened_detail=None,
-        detail_view="body",
+        detail_view=MessageSection.BODY,
+        expanded_detail_sections=frozenset({MessageSection.BODY}),
         detail_scroll=0,
         evaluation_ref=None,
         evaluation=None,
-        status=f"Loading {page.folder}…",
+        status=f"Searching {page.folder}…" if server_search_query else f"Loading {page.folder}…",
     )
-    request = (page.folder, page.limit, page.offset, page.sort)
+    request = _message_page_request(page.folder, page, server_search_query)
     return Transition(next_state, (Effect("mail.list_messages", request, _token(next_state)),))
+
+
+def _message_page_request(folder: str | None, page: PageState, query: str) -> tuple[object, ...]:
+    request = (folder, page.limit, page.offset, page.sort)
+    return request + (query,) if query else request
 
 
 def reduce(state: WorkbenchState, action_id: str, value: object = None) -> Transition:
@@ -195,6 +216,8 @@ def reduce(state: WorkbenchState, action_id: str, value: object = None) -> Trans
         "mail.preview-rules",
     }:
         return Transition(replace(state, status="A session operation is still running."))
+    if action_id.startswith("folder-form."):
+        return _reduce_folder_form(state, action_id, value)
     if action_id.startswith("rule-run-form."):
         return _reduce_rule_run_form(state, action_id)
     if action_id == "workspace.config-ledger":
@@ -238,6 +261,26 @@ def reduce(state: WorkbenchState, action_id: str, value: object = None) -> Trans
     if action_id == "global.palette":
         return Transition(replace(state, mode=UiMode.SEARCH, overlay=PaletteOverlay()))
     if action_id == "global.close":
+        if (
+            state.mode is UiMode.CONFIRM
+            and isinstance(state.overlay, ConfirmOverlay)
+            and state.overlay.confirm_kind == "editor.discard"
+            and isinstance(state.overlay.payload, EditorOverlay)
+        ):
+            return Transition(replace(state, mode=UiMode.EDIT, overlay=state.overlay.payload, status=""))
+        if (
+            state.mode is UiMode.EDIT
+            and isinstance(state.overlay, EditorOverlay)
+            and state.overlay.multiline
+            and state.overlay.dirty
+        ):
+            confirmation = ConfirmOverlay(
+                "Discard unsaved changes?",
+                ("The editor contains unsaved changes.",),
+                "editor.discard",
+                state.overlay,
+            )
+            return Transition(replace(state, mode=UiMode.CONFIRM, overlay=confirmation, status=""))
         if state.mode is not UiMode.NORMAL:
             return Transition(
                 replace(
@@ -332,7 +375,7 @@ def reduce(state: WorkbenchState, action_id: str, value: object = None) -> Trans
             folder = _selected_folder(state)
             if folder is None:
                 return Transition(replace(state, status="No selectable folder is highlighted."))
-            return _load_page(state, replace(state.page, folder=folder.name, offset=0))
+            return _load_page(state, replace(state.page, folder=folder.name, offset=0), server_search_query="")
         if state.mail_panel is MailPanel.MESSAGES:
             summary = _selected_message(state)
             if summary is None or state.page.uidvalidity is None or state.page.folder is None:
@@ -358,7 +401,8 @@ def reduce(state: WorkbenchState, action_id: str, value: object = None) -> Trans
                 highlighted_message=ref,
                 opened_message=ref,
                 opened_detail=None,
-                detail_view="body",
+                detail_view=MessageSection.BODY,
+                expanded_detail_sections=frozenset({MessageSection.BODY}),
                 detail_scroll=0,
                 evaluation_ref=None,
                 evaluation=None,
@@ -368,6 +412,16 @@ def reduce(state: WorkbenchState, action_id: str, value: object = None) -> Trans
         return Transition(replace(state, mail_panel=MailPanel.MESSAGES))
     if action_id == "mail.filter":
         overlay = EditorOverlay("mail.filter", "Filter loaded messages", initial_value=state.message_filter)
+        return Transition(replace(state, mode=UiMode.EDIT, overlay=overlay, status=""))
+    if action_id == "mail.search":
+        if state.connection_status != "CONNECTED" or not state.page.folder:
+            return Transition(replace(state, status="Connect to IMAP and select a folder before searching."))
+        overlay = EditorOverlay(
+            "mail.search",
+            "Search current mailbox",
+            initial_value=state.server_search_query,
+            field_label="IMAP TEXT query",
+        )
         return Transition(replace(state, mode=UiMode.EDIT, overlay=overlay, status=""))
     if action_id.startswith("mail.detail."):
         return _change_detail(state, action_id, value)
@@ -398,17 +452,17 @@ def reduce(state: WorkbenchState, action_id: str, value: object = None) -> Trans
     if action_id == "mail.folder.create":
         if not _can_mutate_folders(state):
             return Transition(replace(state, status="Folder management requires a connected IMAP session."))
-        return Transition(
-            replace(state, mode=UiMode.EDIT, overlay=EditorOverlay("folder-create", "Create folder"), status="")
-        )
+        selected_folder = _selected_folder(state)
+        overlay = create_folder_overlay(state.folders, selected_folder.name if selected_folder else None)
+        return Transition(replace(state, mode=UiMode.FORM, overlay=overlay, status=""))
     if action_id == "mail.folder.rename":
         folder = _selected_folder(state)
         if folder is None or not _can_mutate_folders(state):
             return Transition(replace(state, status="Select a folder in a connected session to rename it."))
         if folder.name.casefold() == "inbox":
             return Transition(replace(state, status="INBOX cannot be renamed."))
-        overlay = EditorOverlay("folder-rename", f"Rename {folder.name}", target=folder.name)
-        return Transition(replace(state, mode=UiMode.EDIT, overlay=overlay, status=""))
+        overlay = rename_folder_overlay(state.folders, folder)
+        return Transition(replace(state, mode=UiMode.FORM, overlay=overlay, status=""))
     if action_id == "mail.folder.delete":
         folder = _selected_folder(state)
         if folder is None or not _can_mutate_folders(state):
@@ -443,6 +497,12 @@ def reduce(state: WorkbenchState, action_id: str, value: object = None) -> Trans
         return _select_menu(state)
     if action_id in {"confirm.no", "editor.cancel"}:
         overlay = state.overlay
+        if (
+            isinstance(overlay, ConfirmOverlay)
+            and overlay.confirm_kind == "editor.discard"
+            and isinstance(overlay.payload, EditorOverlay)
+        ):
+            return Transition(replace(state, mode=UiMode.EDIT, overlay=overlay.payload, status=""))
         status = (
             "Remote image analysis cancelled; no remote request was made."
             if isinstance(overlay, ConfirmOverlay) and overlay.confirm_kind == "mail.images.remote"
@@ -486,6 +546,8 @@ def reduce(state: WorkbenchState, action_id: str, value: object = None) -> Trans
         if not isinstance(state.overlay, ConfirmOverlay):
             return Transition(state)
         overlay = state.overlay
+        if overlay.confirm_kind == "editor.discard":
+            return Transition(replace(state, mode=UiMode.NORMAL, overlay=None, status="Editor changes discarded."))
         if overlay.confirm_kind.startswith(("config.", "system.")):
             return _confirm_config_system(state, overlay)
         if overlay.confirm_kind == "jobs.rule-run.apply":
@@ -602,7 +664,8 @@ def reduce(state: WorkbenchState, action_id: str, value: object = None) -> Trans
                 mode=UiMode.NORMAL,
                 overlay=None,
                 mail_panel=MailPanel.DETAIL,
-                detail_view="images",
+                detail_view=MessageSection.IMAGES,
+                expanded_detail_sections=state.expanded_detail_sections | {MessageSection.IMAGES},
                 detail_scroll=0,
                 image_generation=image_generation,
                 image_running=True,
@@ -642,7 +705,8 @@ def reduce(state: WorkbenchState, action_id: str, value: object = None) -> Trans
             mode=UiMode.NORMAL,
             overlay=None,
             mail_panel=MailPanel.DETAIL,
-            detail_view="decision",
+            detail_view=MessageSection.DECISION,
+            expanded_detail_sections=state.expanded_detail_sections | {MessageSection.DECISION},
             detail_scroll=0,
             evaluation_generation=evaluation_generation,
             evaluation_ref=None,
@@ -660,7 +724,8 @@ def reduce(state: WorkbenchState, action_id: str, value: object = None) -> Trans
                 replace(
                     state,
                     mail_panel=MailPanel.DETAIL,
-                    detail_view="decision",
+                    detail_view=MessageSection.DECISION,
+                    expanded_detail_sections=state.expanded_detail_sections | {MessageSection.DECISION},
                     status="No rule evaluation yet. Press c to evaluate this message.",
                 )
             )
@@ -668,7 +733,8 @@ def reduce(state: WorkbenchState, action_id: str, value: object = None) -> Trans
             replace(
                 state,
                 mail_panel=MailPanel.DETAIL,
-                detail_view="decision",
+                detail_view=MessageSection.DECISION,
+                expanded_detail_sections=state.expanded_detail_sections | {MessageSection.DECISION},
                 detail_scroll=0,
                 status="Showing the existing evaluation. No new analysis was run.",
             )
@@ -712,7 +778,8 @@ def reduce(state: WorkbenchState, action_id: str, value: object = None) -> Trans
                 replace(
                     state,
                     mail_panel=MailPanel.DETAIL,
-                    detail_view="images",
+                    detail_view=MessageSection.IMAGES,
+                    expanded_detail_sections=state.expanded_detail_sections | {MessageSection.IMAGES},
                     status="No embedded images to analyze.",
                 )
             )
@@ -720,7 +787,8 @@ def reduce(state: WorkbenchState, action_id: str, value: object = None) -> Trans
         next_state = replace(
             state,
             mail_panel=MailPanel.DETAIL,
-            detail_view="images",
+            detail_view=MessageSection.IMAGES,
+            expanded_detail_sections=state.expanded_detail_sections | {MessageSection.IMAGES},
             detail_scroll=0,
             image_generation=image_generation,
             image_report=None,
@@ -834,6 +902,54 @@ def _reduce_rule_run_form(state: WorkbenchState, action_id: str) -> Transition:
     return Transition(replace(state, overlay=replace(overlay, draft=draft), status=""))
 
 
+def _reduce_folder_form(state: WorkbenchState, action_id: str, value: object = None) -> Transition:
+    overlay = state.overlay
+    if state.mode is not UiMode.FORM or not isinstance(overlay, (FolderCreateOverlay, FolderRenameOverlay)):
+        return Transition(state)
+    if action_id == "folder-form.cancel":
+        return Transition(replace(state, mode=UiMode.NORMAL, overlay=None, status="Cancelled."))
+    if action_id == "folder-form.name-changed":
+        if isinstance(overlay, FolderCreateOverlay):
+            draft = replace(overlay.draft, leaf=str(value))
+            overlay = replace(overlay, draft=draft)
+        else:
+            draft = replace(overlay.draft, new_leaf=str(value))
+            overlay = replace(overlay, draft=draft)
+        return Transition(replace(state, overlay=overlay, status=""))
+    if action_id == "folder-form.submit":
+        try:
+            request = folder_form_request(overlay)
+        except UnsafeMailboxOperation as exc:
+            return Transition(replace(state, status=str(exc)))
+        kind = "mail.create_folder" if isinstance(request, FolderCreateRequest) else "mail.rename_folder"
+        next_state = replace(
+            state,
+            mode=UiMode.NORMAL,
+            overlay=None,
+            folder_mutation_running=True,
+            status="Saving folder change…",
+        )
+        return Transition(next_state, (Effect(kind, request, _token(state)),))
+    if not isinstance(overlay, FolderCreateOverlay):
+        return Transition(state)
+    draft = overlay.draft
+    if action_id == "folder-form.next-field":
+        draft = draft.move_field(1)
+    elif action_id == "folder-form.previous-field":
+        draft = draft.move_field(-1)
+    elif action_id == "folder-form.first-field":
+        draft = replace(draft, field_index=0)
+    elif action_id == "folder-form.last-field":
+        draft = replace(draft, field_index=1)
+    elif action_id == "folder-form.next-parent":
+        draft = draft.move_parent(1, overlay.parents)
+    elif action_id == "folder-form.previous-parent":
+        draft = draft.move_parent(-1, overlay.parents)
+    else:
+        return Transition(state)
+    return Transition(replace(state, overlay=replace(overlay, draft=draft), status=""))
+
+
 def _opened_detail_matches(state: WorkbenchState) -> bool:
     ref = state.opened_message
     detail = state.opened_detail
@@ -874,18 +990,25 @@ def _move_list(state: WorkbenchState, action_id: str, value: object = None) -> T
         if count == 0:
             return Transition(state)
         index = state.message_index
+        viewport = Viewport(
+            cursor=state.message_index,
+            start=0,
+            height=max(int(value or 1), 1),
+            total=count,
+        )
         if action_id == "list.next":
-            index = min(index + 1, count - 1)
+            viewport = viewport.move(1)
         elif action_id == "list.previous":
-            index = max(index - 1, 0)
+            viewport = viewport.move(-1)
         elif action_id == "list.page-down":
-            index = min(index + max(int(value or 1), 1), count - 1)
+            viewport = viewport.page(1)
         elif action_id == "list.page-up":
-            index = max(index - max(int(value or 1), 1), 0)
+            viewport = viewport.page(-1)
         elif action_id == "list.first":
-            index = 0
+            viewport = viewport.first()
         else:
-            index = count - 1
+            viewport = viewport.last()
+        index = viewport.cursor
         selected = rows[index]
         highlighted = (
             MessageRef(state.account_key, state.page.folder, state.page.uidvalidity, selected.uid)
@@ -896,45 +1019,77 @@ def _move_list(state: WorkbenchState, action_id: str, value: object = None) -> T
     return Transition(state)
 
 
+def _focus_detail_section(state: WorkbenchState, section: MessageSection) -> WorkbenchState:
+    return replace(
+        state,
+        detail_view=section,
+        expanded_detail_sections=state.expanded_detail_sections | {section},
+        detail_scroll=0,
+    )
+
+
 def _change_detail(state: WorkbenchState, action_id: str, value: object) -> Transition:
+    section = MessageSection(state.detail_view)
+    if action_id == "mail.detail.toggle":
+        expanded = state.expanded_detail_sections
+        if section in expanded:
+            expanded = expanded - {section}
+        else:
+            expanded = expanded | {section}
+        return Transition(replace(state, expanded_detail_sections=expanded, detail_scroll=0))
+    if action_id in {"mail.detail.section.next", "mail.detail.section.previous"}:
+        sections = tuple(MessageSection)
+        index = sections.index(section)
+        delta = 1 if action_id == "mail.detail.section.next" else -1
+        index = min(max(index + delta, 0), len(sections) - 1)
+        return Transition(replace(state, detail_view=sections[index], detail_scroll=0))
     if action_id in {
         "mail.detail.body",
         "mail.detail.decision",
         "mail.detail.images",
         "mail.detail.headers",
+        "mail.detail.mime",
     }:
-        view = action_id.removeprefix("mail.detail.")
-        return Transition(replace(state, detail_view=view, detail_scroll=0))
+        section = MessageSection(action_id.removeprefix("mail.detail."))
+        return Transition(_focus_detail_section(state, section))
+    amount = max(int(value or 1), 1)
+    viewport = Viewport(
+        cursor=state.detail_scroll,
+        start=0,
+        height=amount,
+        total=_detail_last_line(state) + 1,
+    )
     if action_id == "mail.detail.top":
-        position = 0
+        viewport = viewport.first()
     elif action_id == "mail.detail.bottom":
-        position = _detail_last_line(state)
-    else:
-        amount = max(int(value or 1), 1)
-        position = state.detail_scroll
-        if action_id == "mail.detail.scroll-down":
-            position += 1
-        elif action_id == "mail.detail.scroll-up":
-            position -= 1
-        elif action_id == "mail.detail.page-down":
-            position += amount
-        elif action_id == "mail.detail.page-up":
-            position -= amount
-    position = min(max(position, 0), _detail_last_line(state))
-    return Transition(replace(state, detail_scroll=position))
+        viewport = viewport.last()
+    elif action_id == "mail.detail.scroll-down":
+        viewport = viewport.move(1)
+    elif action_id == "mail.detail.scroll-up":
+        viewport = viewport.move(-1)
+    elif action_id == "mail.detail.page-down":
+        viewport = viewport.page(1)
+    elif action_id == "mail.detail.page-up":
+        viewport = viewport.page(-1)
+    return Transition(replace(state, detail_scroll=viewport.cursor))
 
 
 def _detail_last_line(state: WorkbenchState) -> int:
-    if state.opened_detail is None:
+    if state.opened_detail is None or state.opened_detail.item.message is None:
         return 0
     message = state.opened_detail.item.message
-    if state.detail_view == "body":
-        return max(0, len(message.body.splitlines()) + 4)
-    if state.detail_view == "images":
+    section = MessageSection(state.detail_view)
+    if section is MessageSection.BODY:
+        return max(0, len(message.body.splitlines()) + 1)
+    if section is MessageSection.IMAGES:
         return len(message.images) + len(message.remote_images) + 4
-    if state.detail_view == "headers":
+    if section is MessageSection.HEADERS:
         return 24
+    if section is MessageSection.MIME:
+        return len(message.mime_structure) + 1
     return 12
+
+
 
 
 def _selected_folder(state: WorkbenchState) -> FolderInfo | None:
@@ -1604,12 +1759,17 @@ def _reduce_jobs(state: WorkbenchState, action_id: str, value: object = None) ->
         maximum = max(count - visible_rows, 0)
         current_scroll = maximum if isinstance(item, JobState) and state.job_follow_tail else state.job_scroll
         delta = 1 if action_id == "jobs.detail.down" else -1
-        scroll = min(max(current_scroll + delta, 0), maximum)
+        viewport = Viewport(
+            cursor=current_scroll + delta,
+            start=current_scroll + delta,
+            height=visible_rows,
+            total=count,
+        ).ensure_visible()
         return Transition(
             replace(
                 state,
-                job_scroll=scroll,
-                job_follow_tail=state.job_follow_tail and scroll == maximum,
+                job_scroll=viewport.start,
+                job_follow_tail=state.job_follow_tail and viewport.start == maximum,
             )
         )
     if action_id in {"jobs.next", "jobs.previous"}:
@@ -1774,12 +1934,6 @@ def _submit_editor(state: WorkbenchState, value: object) -> Transition:
                 status=f"Showing jobs matching {query!r}." if query else "Job filter cleared.",
             )
         )
-    if state.overlay.kind == "jobs.run-options":
-        try:
-            request = parse_rule_run_editor(str(value))
-        except (TypeError, ValueError) as exc:
-            return Transition(replace(state, status=f"Rule run options: {exc}"))
-        return _begin_rule_run(replace(state, mode=UiMode.NORMAL, overlay=None), request)
     if state.overlay.kind == "rules.recipe-search":
         query = str(value).strip()
         return Transition(
@@ -1797,7 +1951,13 @@ def _submit_editor(state: WorkbenchState, value: object) -> Transition:
         try:
             rule = parse_rule_editor(str(value))
         except (TypeError, ValueError) as exc:
-            return Transition(replace(state, status=f"Rule editor: {exc}"))
+            return Transition(
+                replace(
+                    state,
+                    status=f"Rule editor: {exc}",
+                    overlay=replace(state.overlay, validation_error=str(exc)),
+                )
+            )
         operation = "rule.update" if state.overlay.target else "rule.add"
         return _start_rule_mutation(
             state,
@@ -1808,7 +1968,13 @@ def _submit_editor(state: WorkbenchState, value: object) -> Transition:
         try:
             matcher = parse_matcher_editor(str(value))
         except (TypeError, ValueError) as exc:
-            return Transition(replace(state, status=f"Matcher editor: {exc}"))
+            return Transition(
+                replace(
+                    state,
+                    status=f"Matcher editor: {exc}",
+                    overlay=replace(state.overlay, validation_error=str(exc)),
+                )
+            )
         rule_id = state.overlay.target
         rule = _selected_rule(state)
         if rule is None or rule_id != rule.id:
@@ -1828,6 +1994,14 @@ def _submit_editor(state: WorkbenchState, value: object) -> Transition:
                 replacement=matcher,
             ),
             f"Saving Matcher {matcher.id}…",
+        )
+    if state.overlay.kind == "mail.search":
+        query = str(value).strip()
+        next_state = replace(state, message_filter="")
+        return _load_page(
+            next_state,
+            replace(state.page, offset=0),
+            server_search_query=query,
         )
     if state.overlay.kind == "mail.filter":
         message_filter = str(value).strip()
@@ -2766,7 +2940,7 @@ def reduce_event(state: WorkbenchState, event: EffectEvent) -> Transition:
             effects.append(
                 Effect(
                     "mail.list_messages",
-                    (selected_folder, state.page.limit, state.page.offset, state.page.sort),
+                    _message_page_request(selected_folder, state.page, state.server_search_query),
                     _token(next_state),
                 )
             )
@@ -2814,29 +2988,66 @@ def reduce_event(state: WorkbenchState, event: EffectEvent) -> Transition:
             replace(
                 state,
                 opened_detail=event.result,
-                detail_view="body",
+                detail_view=MessageSection.BODY,
+                expanded_detail_sections=frozenset({MessageSection.BODY}),
                 detail_scroll=0,
                 status="Message opened read-only.",
             )
         )
     if event.kind in {"mail.create_folder", "mail.rename_folder", "mail.delete_folder"}:
         selected_folder = state.selected_folder
+        folder_index = state.folder_index
         if event.kind == "mail.rename_folder" and selected_folder == event.payload.source:
             selected_folder = event.payload.destination
         if event.kind == "mail.delete_folder" and selected_folder == event.payload.name:
-            selected_folder = None
+            candidates = tuple(
+                (index, folder)
+                for index, folder in enumerate(state.folders)
+                if folder.name != event.payload.name and folder.selectable
+            )
+            if candidates:
+                folder_index, next_folder = min(
+                    candidates,
+                    key=lambda item: (abs(item[0] - state.folder_index), item[0]),
+                )
+                selected_folder = next_folder.name
+            else:
+                selected_folder = None
+                folder_index = 0
         generation = state.folder_generation + 1
-        clear_message = (event.kind == "mail.rename_folder" and state.selected_folder == event.payload.source) or (
-            event.kind == "mail.delete_folder" and state.selected_folder == event.payload.name
+        clear_message = (
+            event.kind == "mail.rename_folder" and state.selected_folder == event.payload.source
+        ) or (event.kind == "mail.delete_folder" and state.selected_folder == event.payload.name)
+        page = (
+            replace(
+                state.page,
+                folder=selected_folder,
+                uidvalidity=None,
+                offset=0,
+                total=0,
+                has_previous=False,
+                has_next=False,
+            )
+            if clear_message
+            else state.page
         )
         next_state = replace(
             state,
             folder_mutation_running=False,
             selected_folder=selected_folder,
+            folder_index=folder_index,
             folders=(),
+            page=page,
             rows=() if clear_message else state.rows,
+            message_index=0 if clear_message else state.message_index,
+            highlighted_message=None if clear_message else state.highlighted_message,
             opened_message=None if clear_message else state.opened_message,
             opened_detail=None if clear_message else state.opened_detail,
+            detail_view=MessageSection.BODY if clear_message else state.detail_view,
+            expanded_detail_sections=(
+                frozenset({MessageSection.BODY}) if clear_message else state.expanded_detail_sections
+            ),
+            detail_scroll=0 if clear_message else state.detail_scroll,
             evaluation_ref=None if clear_message else state.evaluation_ref,
             evaluation=None if clear_message else state.evaluation,
             message_generation=state.message_generation + int(clear_message),

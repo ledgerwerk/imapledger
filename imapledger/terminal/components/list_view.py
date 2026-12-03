@@ -43,25 +43,31 @@ def message_rows(state: WorkbenchState, *, width: int, focused: bool) -> StyleAn
     for index, summary in enumerate(rows):
         selected = index == state.message_index
         style = "class:list.selected" if selected and focused else ""
-        style = "class:list.selected" if selected and focused else ""
         sender = terminal_line(summary.sender)
         subject = terminal_line(summary.subject)
         date = terminal_line(summary.date)
         read = "Read" if b"\\Seen" in summary.flags or "\\Seen" in summary.flags else "Unread"
         status_style = "class:list.read" if read == "Read" else "class:list.unread"
         style = f"{style} {status_style}".strip()
+        flagged = b"\\Flagged" in summary.flags or "\\Flagged" in summary.flags
+        flag_marker = "★ " if flagged else ""
+        if flagged:
+            style = f"{style} class:message.flagged".strip()
         size = "?" if summary.size_bytes is None else f"{summary.size_bytes}b"
         if width >= 50:
             sender_width = max(8, width // 5)
             date_text = truncate_display_width(date, 10)
             size_text = truncate_display_width(size, 6)
-            fixed = 6 + 7 + sender_width + 10 + 6 + 5
+            fixed = 6 + 7 + sender_width + 10 + 6 + 5 + len(flag_marker)
             subject_text = truncate_display_width(subject, max(8, width - fixed))
-            line = f"{read:>6} {summary.uid:>7} {sender:<{sender_width}} {subject_text} {date_text:<10} {size_text:>6}"
+            line = (
+                f"{flag_marker}{read:>6} {summary.uid:>7} {sender:<{sender_width}} "
+                f"{subject_text} {date_text:<10} {size_text:>6}"
+            )
         elif width >= 32:
-            line = f"{read} {sender} · {subject} · {date}"
+            line = f"{flag_marker}{read} {sender} · {subject} · {date}"
         else:
-            line = f"{sender} · {subject}"
+            line = f"{flag_marker}{sender} · {subject}"
         fragments.append((style, f"{'>' if selected else ' '} {truncate_display_width(line, width - 2)}\n"))
     return fragments
 

@@ -1,9 +1,10 @@
 import pytest
 
 from imapledger.mailbox import FolderInfo
+from imapledger.terminal.components.editor import editor_prompt
 from imapledger.terminal.reducer import reduce
 from imapledger.terminal.rule_run_form import RULE_RUN_LIMIT_CHOICES, RuleRunDraft
-from imapledger.terminal.state import UiMode, WorkbenchState, Workspace
+from imapledger.terminal.state import ConfirmOverlay, EditorOverlay, UiMode, WorkbenchState, Workspace
 
 
 def test_workspace_actions_update_state_without_effects() -> None:
@@ -81,3 +82,56 @@ def test_rule_run_draft_folder_picker_and_retry_constraints() -> None:
         RuleRunDraft(progress_mode="retry-errors")
     with pytest.raises(ValueError, match="form choices"):
         RuleRunDraft(limit=10.0)
+
+
+
+def test_multiline_editor_discard_confirmation_can_cancel_or_discard() -> None:
+    editor = EditorOverlay("rules.rule-editor", "Edit rule", "original", multiline=True, dirty=True)
+    state = WorkbenchState(mode=UiMode.EDIT, overlay=editor)
+
+    confirmation = reduce(state, "global.close")
+    assert confirmation.state.mode is UiMode.CONFIRM
+    assert isinstance(confirmation.state.overlay, ConfirmOverlay)
+    assert confirmation.state.overlay.confirm_kind == "editor.discard"
+
+    resumed = reduce(confirmation.state, "confirm.no")
+    assert resumed.state.mode is UiMode.EDIT
+    assert resumed.state.overlay == editor
+
+    discarded = reduce(confirmation.state, "confirm.yes")
+    assert discarded.state.mode is UiMode.NORMAL
+    assert discarded.state.overlay is None
+    assert discarded.state.status == "Editor changes discarded."
+    assert discarded.effects == ()
+
+
+def test_single_line_editor_cancels_without_discard_confirmation() -> None:
+    editor = EditorOverlay("mail.filter", "Filter", "before", dirty=True)
+    result = reduce(WorkbenchState(mode=UiMode.EDIT, overlay=editor), "global.close")
+
+    assert result.state.mode is UiMode.NORMAL
+    assert result.state.overlay is None
+
+
+def test_editor_prompt_uses_metadata_and_shows_validation_and_dirty_state() -> None:
+    editor = EditorOverlay(
+        "rules.rule-editor",
+        "Edit rule",
+        multiline=True,
+        dirty=True,
+        save_key="F2",
+        cancel_key="Esc",
+        validation_error="invalid TOML",
+    )
+
+    rendered = "".join(text for _, text in editor_prompt(editor))
+
+    assert "Edit rule · modified" in rendered
+    assert "F2 save · Enter newline · Esc cancel" in rendered
+    assert "invalid TOML" in rendered
+
+    read_only = "".join(
+        text
+        for _, text in editor_prompt(EditorOverlay("preview", "Preview", read_only=True))
+    )
+    assert "Read-only · Esc close" in read_only

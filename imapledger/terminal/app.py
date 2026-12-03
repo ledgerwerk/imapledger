@@ -11,7 +11,8 @@ from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.data_structures import Point
 from prompt_toolkit.filters import Condition
 from prompt_toolkit.key_binding import KeyBindings
-from prompt_toolkit.layout import Dimension, DynamicContainer, HSplit, Layout, VSplit, Window
+from prompt_toolkit.keys import Keys
+from prompt_toolkit.layout import ConditionalContainer, Dimension, DynamicContainer, HSplit, Layout, VSplit, Window
 from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
 from prompt_toolkit.layout.processors import PasswordProcessor
 
@@ -23,7 +24,7 @@ from .actions import ACTION_SPECS, action_for_key, resolve_key
 from .components.command_palette import matching_actions
 from .components.config_ledger_view import config_ledger_rows
 from .components.confirm import confirm_fragments
-from .components.detail_view import detail_rows
+from .components.detail_view import detail_cursor_row, detail_rows
 from .components.editor import editor_prompt
 from .components.footer import footer_fragments
 from .components.help import help_fragments
@@ -32,7 +33,7 @@ from .components.list_view import folder_rows, message_rows
 from .components.menu import menu_fragments
 from .components.rule_run_form import rule_run_form_fragments
 from .components.rules_view import rule_list_rows, rules_detail_rows
-from .components.status import status_line
+from .components.status import notice_line, status_line
 from .components.system_view import system_rows
 from .effects import Effect, EffectEvent, EffectRunner
 from .events import (
@@ -56,6 +57,7 @@ from .events import (
     RuleRunPreflightOutcome,
     RuleTestOutcome,
 )
+from .folder_form import folder_form_prefix, folder_form_suffix
 from .jobs import (
     JOB_STREAM_BATCH_ROWS,
     JOB_STREAM_FLUSH_SECONDS,
@@ -69,6 +71,8 @@ from .selectors import visible_messages
 from .state import (
     ConfirmOverlay,
     EditorOverlay,
+    FolderCreateOverlay,
+    FolderRenameOverlay,
     MailPanel,
     MenuOverlay,
     MessageRef,
@@ -80,6 +84,18 @@ from .state import (
 )
 from .system import system_info
 from .theme import build_style, color_enabled_from_environment
+
+
+def _mail_panel_content_width(width: int, panel: MailPanel) -> int:
+    if width < 90:
+        return width
+    if panel is MailPanel.FOLDERS:
+        return 26
+    if width < 140:
+        return max(width - 27, 10)
+    remaining_width = max(width - 28, 10)
+    message_width = max(round(remaining_width * 0.45), 10)
+    return message_width if panel is MailPanel.MESSAGES else max(remaining_width - message_width, 10)
 
 
 class _JobResultBridge:
@@ -169,6 +185,8 @@ class TerminalRuntime:
     ) -> None:
         self.session = session
         self._event_loop = None
+        self._key_sequence_timer: asyncio.TimerHandle | None = None
+        self._key_sequence_timeout = 1.0
         self._config_ledger_lock = Lock()
         self._system_lock = RLock()
         self.image_analysis_service = image_analysis_service
@@ -187,7 +205,14 @@ class TerminalRuntime:
         self._credential_wizard_secrets: dict[str, str] = {}
         self._vault_wizard_secrets: dict[str, str] = {}
         self._query_buffer = Buffer(history=None, multiline=False, on_text_changed=self._buffer_changed)
-        self._editor_buffer = Buffer(history=None, multiline=True, on_text_changed=self._buffer_changed)
+        self._editor_buffer = Buffer(
+            history=None,
+            multiline=True,
+            on_text_changed=self._buffer_changed,
+            read_only=Condition(
+                lambda: isinstance(self.state.overlay, EditorOverlay) and self.state.overlay.read_only
+            ),
+        )
         self._query_control = BufferControl(self._query_buffer, focusable=True)
         self._query_window = Window(self._query_control, height=1)
         self._editor_control = BufferControl(self._editor_buffer, focusable=True)
@@ -200,6 +225,11 @@ class TerminalRuntime:
         )
         self._secret_window = Window(self._secret_control, height=Dimension(min=1, max=6))
         self._header_window = Window(FormattedTextControl(self._header, focusable=True), height=1)
+        self._notice_window = Window(FormattedTextControl(self._notice), height=1)
+        self._notice_container = ConditionalContainer(
+            self._notice_window,
+            filter=Condition(lambda: self.state.notice is not None or bool(self.state.status)),
+        )
         self._status_window = Window(FormattedTextControl(self._status), height=1)
         self._folder_control = FormattedTextControl(
             self._folder_rows,
@@ -243,7 +273,9 @@ class TerminalRuntime:
         self._rules_detail_window = Window(self._rules_detail_control, wrap_lines=True)
         self._footer_window = Window(FormattedTextControl(self._footer), height=1)
         self._body = DynamicContainer(self._body_container)
-        self._root = HSplit([self._header_window, self._body, self._status_window, self._footer_window])
+        self._root = HSplit(
+            [self._header_window, self._body, self._notice_container, self._status_window, self._footer_window]
+        )
         self.effects = EffectRunner(self._execute_effect, self._dispatch_effect_event)
         self.key_bindings = self._build_key_bindings()
         self.application = Application(
@@ -259,6 +291,28 @@ class TerminalRuntime:
         )
 
     def _buffer_changed(self, _buffer: Buffer) -> None:
+        if (
+            hasattr(self, "_editor_buffer")
+            and _buffer is self._editor_buffer
+            and self.state.mode is UiMode.FORM
+            and isinstance(self.state.overlay, (FolderCreateOverlay, FolderRenameOverlay))
+        ):
+            self.state = reduce(self.state, "folder-form.name-changed", _buffer.text).state
+        if (
+            hasattr(self, "_editor_buffer")
+            and _buffer is self._editor_buffer
+            and self.state.mode is UiMode.EDIT
+            and isinstance(self.state.overlay, EditorOverlay)
+            and not self.state.overlay.secret
+        ):
+            overlay = self.state.overlay
+            updated = replace(
+                overlay,
+                dirty=_buffer.text != overlay.initial_value,
+                validation_error=None,
+            )
+            if updated != overlay:
+                self.state = replace(self.state, overlay=updated, status="")
         if (
             hasattr(self, "_query_buffer")
             and _buffer is self._query_buffer
@@ -283,7 +337,7 @@ class TerminalRuntime:
 
     def _folder_rows(self):
         width = self._terminal_width()
-        panel_width = width // 2 if width >= 100 else width // 3 if width >= 70 else width
+        panel_width = _mail_panel_content_width(width, MailPanel.FOLDERS)
         return folder_rows(
             self.state,
             width=max(panel_width, 10),
@@ -292,7 +346,7 @@ class TerminalRuntime:
 
     def _message_rows(self):
         width = self._terminal_width()
-        panel_width = width // 2 if width >= 100 else width // 3 if width >= 70 else width
+        panel_width = _mail_panel_content_width(width, MailPanel.MESSAGES)
         return message_rows(
             self.state,
             width=max(panel_width, 10),
@@ -301,7 +355,7 @@ class TerminalRuntime:
 
     def _detail_rows(self):
         width = self._terminal_width()
-        panel_width = width // 2 if width >= 100 else width // 3 if width >= 70 else width
+        panel_width = _mail_panel_content_width(width, MailPanel.DETAIL)
         return detail_rows(self.state, width=max(panel_width, 10))
 
     def _rules_list_rows(self):
@@ -341,7 +395,9 @@ class TerminalRuntime:
         return Point(0, self.state.message_index + 1)
 
     def _detail_cursor(self):
-        return Point(0, self.state.detail_scroll)
+        width = self._terminal_width()
+        panel_width = _mail_panel_content_width(width, MailPanel.DETAIL)
+        return Point(0, detail_cursor_row(self.state, width=max(panel_width, 10)))
 
     def _normal_focus(self):
         if self.state.workspace is Workspace.RULES:
@@ -360,6 +416,11 @@ class TerminalRuntime:
             MailPanel.DETAIL: self._detail_window,
         }[self.state.mail_panel]
 
+    def _notice(self):
+        width = self._terminal_width()
+        return notice_line(self.state, width=width)
+
+
     def _status(self):
         width = self._terminal_width()
         return status_line(self.state, width=width)
@@ -370,50 +431,116 @@ class TerminalRuntime:
 
     def _build_key_bindings(self) -> KeyBindings:
         bindings = KeyBindings()
-        keys = dict.fromkeys(key for spec in self.actions for key in spec.keys)
+        keys = dict.fromkeys(key for spec in self.actions for key in spec.keys if key != "g")
         for key in keys:
-            active = Condition(lambda key=key: action_for_key(key, self.state) is not None)
+            active = Condition(
+                lambda key=key: bool(self.state.pending_key_sequence) or action_for_key(key, self.state) is not None
+            )
             bindings.add(key, eager=True, filter=active)(self._handler_for(key))
+        bindings.add("g", eager=True, filter=Condition(self._can_start_key_sequence))(self._handler_for("g"))
+        bindings.add(
+            Keys.Any,
+            filter=Condition(lambda: bool(self.state.pending_key_sequence)),
+        )(self._handle_pending_any)
         return bindings
+
+    def _can_start_key_sequence(self) -> bool:
+        if self.state.pending_key_sequence or self.state.mode is UiMode.NORMAL:
+            return True
+        return action_for_key("gg", self.state) is not None
+
+    def _begin_key_sequence(self) -> None:
+        self._clear_pending_key_sequence()
+        self.state = replace(self.state, pending_key_sequence=("g",))
+        if self._event_loop is not None:
+            self._key_sequence_timer = self._event_loop.call_later(
+                self._key_sequence_timeout,
+                self._expire_key_sequence,
+            )
+        self.application.invalidate()
+
+    def _clear_pending_key_sequence(self) -> None:
+        if self._key_sequence_timer is not None:
+            self._key_sequence_timer.cancel()
+            self._key_sequence_timer = None
+        if self.state.pending_key_sequence:
+            self.state = replace(self.state, pending_key_sequence=())
+            self.application.invalidate()
+
+    def _expire_key_sequence(self) -> None:
+        self._key_sequence_timer = None
+        if self.state.pending_key_sequence:
+            self.state = replace(self.state, pending_key_sequence=())
+            self.application.invalidate()
+
+    def _handle_pending_any(self, event) -> None:
+        key_press = event.key_sequence[-1]
+        key = key_press.key
+        if key == Keys.Escape:
+            key = "escape"
+        elif not isinstance(key, str):
+            key = key_press.data
+        self._handle_key_sequence(key)
+
+    def _handle_key_sequence(self, key: str) -> None:
+        if key == "escape":
+            self._clear_pending_key_sequence()
+            return
+        sequence = (*self.state.pending_key_sequence, key)
+        resolution = resolve_key(" ".join(sequence), self.state)
+        self._clear_pending_key_sequence()
+        if resolution is None:
+            self.state = replace(self.state, status=f"Unknown key sequence: {' '.join(sequence)}.")
+            self.application.invalidate()
+            return
+        self._dispatch_resolution(resolution)
 
     def _handler_for(self, key: str):
         def handle(event) -> None:
+            if self.state.pending_key_sequence:
+                self._handle_key_sequence(key)
+                return
+            if key == "g":
+                self._begin_key_sequence()
+                return
             resolution = resolve_key(key, self.state)
-            if resolution is None:
-                return
-            if not resolution.enabled:
-                self.state = replace(self.state, status=resolution.reason or "Action is unavailable.")
-                self.application.invalidate()
-                return
-            spec = resolution.spec
-            if spec.id == "palette.select":
-                self._select_palette_action()
-                return
-            if spec.id == "editor.submit":
-                self._submit_editor()
-                return
-            if spec.id == "editor.save":
-                self._dispatch_action("editor.submit", self._active_editor_text())
-                return
-            if spec.id in {"jobs.detail.down", "jobs.detail.up"}:
-                self._dispatch_action(
-                    spec.id,
-                    visible_result_capacity(self.state, max(self._terminal_height(), 8)),
-                )
-                return
-            if spec.id in {
-                "mail.detail.page-up",
-                "mail.detail.page-down",
-                "list.page-up",
-                "list.page-down",
-                "rules.detail.page-down",
-                "rules.detail.page-up",
-            }:
-                self._dispatch_action(spec.id, max(1, self._terminal_height() - 3))
-                return
-            self._dispatch_action(spec.id)
+            if resolution is not None:
+                self._dispatch_resolution(resolution)
 
         return handle
+
+    def _dispatch_resolution(self, resolution) -> None:
+        if not resolution.enabled:
+            self.state = replace(self.state, status=resolution.reason or "Action is unavailable.")
+            self.application.invalidate()
+            return
+        spec = resolution.spec
+        if spec.id == "palette.select":
+            self._select_palette_action()
+            return
+        if spec.id == "editor.submit":
+            self._submit_editor()
+            return
+        if spec.id == "editor.save":
+            self._dispatch_action("editor.submit", self._active_editor_text())
+            return
+        if spec.id in {"jobs.detail.down", "jobs.detail.up"}:
+            self._dispatch_action(
+                spec.id,
+                visible_result_capacity(self.state, max(self._terminal_height(), 8)),
+            )
+            return
+        if spec.id in {
+            "mail.detail.page-up",
+            "mail.detail.page-down",
+            "list.page-up",
+            "list.page-down",
+            "rules.detail.page-down",
+            "rules.detail.page-up",
+        }:
+            self._dispatch_action(spec.id, max(1, self._terminal_height() - 3))
+            return
+        self._dispatch_action(spec.id)
 
     def _active_editor_text(self) -> str:
         overlay = self.state.overlay
@@ -531,6 +658,10 @@ class TerminalRuntime:
     def _dispatch_action(self, action_id: str, value: object = None) -> None:
         was_mode = self.state.mode
         previous_overlay = self.state.overlay
+        discard_confirmation = (
+            isinstance(previous_overlay, ConfirmOverlay)
+            and previous_overlay.confirm_kind == "editor.discard"
+        )
         if action_id == "mail.evaluate" and (
             self.session.settings is None or self.session.analysis_service is None or not self.session.connected
         ):
@@ -545,6 +676,9 @@ class TerminalRuntime:
             self.state = replace(self.state, highlighted_message=self._highlighted_ref())
         transition = reduce(self.state, action_id, value)
         self.state = transition.state
+        if action_id == "confirm.yes" and discard_confirmation:
+            self._editor_buffer.text = ""
+            self._secret_buffer.text = ""
         if isinstance(self.state.overlay, MenuOverlay) and self.state.overlay.kind == "system.credentials.storage":
             self._credential_wizard_secrets.clear()
         if self.state.mode is UiMode.NORMAL and isinstance(previous_overlay, EditorOverlay):
@@ -556,16 +690,24 @@ class TerminalRuntime:
         self._start_effects(transition.effects)
         if transition.next_action:
             self._dispatch_action(transition.next_action)
+        returning_to_editor = (
+            was_mode is UiMode.CONFIRM
+            and discard_confirmation
+            and self.state.mode is UiMode.EDIT
+        )
         if was_mode is not UiMode.EDIT and self.state.mode is UiMode.EDIT:
             overlay = self.state.overlay
-            if isinstance(overlay, EditorOverlay) and overlay.secret:
-                self._secret_buffer.text = overlay.initial_value
-                self._editor_buffer.text = ""
-                self.application.layout.focus(self._secret_window)
-            else:
-                self._editor_buffer.text = overlay.initial_value if isinstance(overlay, EditorOverlay) else ""
-                self._secret_buffer.text = ""
-                self.application.layout.focus(self._editor_window)
+            if not returning_to_editor:
+                if isinstance(overlay, EditorOverlay) and overlay.secret:
+                    self._secret_buffer.text = overlay.initial_value
+                    self._editor_buffer.text = ""
+                else:
+                    self._editor_buffer.text = overlay.initial_value if isinstance(overlay, EditorOverlay) else ""
+                    self._secret_buffer.text = ""
+            focus = self._editor_window
+            if isinstance(overlay, EditorOverlay) and overlay.secret and not returning_to_editor:
+                focus = self._secret_window
+            self.application.layout.focus(focus)
         elif was_mode is UiMode.NORMAL and self.state.mode is UiMode.SEARCH:
             self._query_buffer.text = ""
             self.application.layout.focus(self._query_window)
@@ -573,11 +715,30 @@ class TerminalRuntime:
             if was_mode is UiMode.EDIT:
                 self._editor_buffer.text = ""
                 self._secret_buffer.text = ""
+            elif was_mode is UiMode.FORM and isinstance(previous_overlay, (FolderCreateOverlay, FolderRenameOverlay)):
+                self._editor_buffer.text = ""
             elif was_mode is UiMode.SEARCH:
                 self._query_buffer.text = ""
             self.application.layout.focus(self._normal_focus())
-        elif self.state.mode in {UiMode.HELP, UiMode.MENU, UiMode.CONFIRM, UiMode.FORM}:
+        elif self.state.mode in {UiMode.HELP, UiMode.MENU, UiMode.CONFIRM}:
             self.application.layout.focus(self._header_window)
+        elif self.state.mode is UiMode.FORM:
+            overlay = self.state.overlay
+            if isinstance(overlay, (FolderCreateOverlay, FolderRenameOverlay)):
+                if was_mode is not UiMode.FORM:
+                    initial_value = (
+                        overlay.draft.leaf
+                        if isinstance(overlay, FolderCreateOverlay)
+                        else overlay.draft.new_leaf
+                    )
+                    self._editor_buffer.text = initial_value
+                    self._secret_buffer.text = ""
+                if isinstance(overlay, FolderCreateOverlay) and overlay.draft.field_index == 0:
+                    self.application.layout.focus(self._header_window)
+                else:
+                    self.application.layout.focus(self._editor_window)
+            else:
+                self.application.layout.focus(self._header_window)
         if self.state.quitting:
             self.application.exit()
 
@@ -603,7 +764,15 @@ class TerminalRuntime:
                 return {}
             return self.session.mail_service.refresh_folder_counts(folders)
         if effect.kind == "mail.list_messages":
-            folder, limit, offset, sort = effect.payload
+            folder, limit, offset, sort, *query = effect.payload
+            if query and query[0]:
+                return self.session.mail_service.search_messages(
+                    folder,
+                    query[0],
+                    limit=limit,
+                    offset=offset,
+                    sort=MessageSort(sort),
+                )
             return self.session.mail_service.list_messages(
                 folder,
                 limit=limit,
@@ -1236,6 +1405,29 @@ class TerminalRuntime:
                     self._secret_window if overlay.secret else self._editor_window,
                 ]
             )
+        if (
+            self.state.mode is UiMode.FORM
+            and isinstance(self.state.overlay, (FolderCreateOverlay, FolderRenameOverlay))
+        ):
+            overlay = self.state.overlay
+            self._editor_window.height = Dimension.exact(1)
+            prefix_height = 3 if isinstance(overlay, FolderCreateOverlay) else 4
+            return HSplit(
+                [
+                    Window(
+                        FormattedTextControl(lambda: folder_form_prefix(self.state.overlay)),
+                        height=Dimension.exact(prefix_height),
+                        wrap_lines=False,
+                    ),
+                    self._editor_window,
+                    Window(
+                        FormattedTextControl(
+                            lambda: folder_form_suffix(self.state.overlay, width=max(self._terminal_width(), 10))
+                        ),
+                        wrap_lines=False,
+                    ),
+                ]
+            )
         if self.state.mode is UiMode.FORM and isinstance(self.state.overlay, RuleRunOverlay):
             return Window(
                 FormattedTextControl(
@@ -1266,7 +1458,7 @@ class TerminalRuntime:
             fragments.append(
                 (
                     style,
-                    f"{'>' if index == selected else ' '} {spec.label}  [{', '.join(spec.keys)}]  {spec.id}\n",
+                    f"{'>' if index == selected else ' '} {spec.label}  [{', '.join(spec.display_keys)}]  {spec.id}\n",
                 )
             )
             if action.reason:
@@ -1303,26 +1495,40 @@ class TerminalRuntime:
 
     def _workspace_container(self, width: int):
         if self.state.workspace is Workspace.MAIL:
-            if width >= 100:
-                left = HSplit([self._folder_window, self._message_window])
+            if width < 90:
+                if self.state.mail_panel is MailPanel.FOLDERS:
+                    return self._folder_window
+                if self.state.mail_panel is MailPanel.MESSAGES:
+                    return self._message_window
+                return self._detail_window
+
+            folder_column = HSplit(
+                [self._folder_window],
+                width=Dimension(min=22, preferred=26, max=28),
+            )
+            if width >= 140:
                 return VSplit(
-                    [left, self._detail_window],
+                    [
+                        folder_column,
+                        HSplit([self._message_window], width=Dimension(weight=45)),
+                        HSplit([self._detail_window], width=Dimension(weight=55)),
+                    ],
                     padding=1,
                     padding_char="│",
                     padding_style="class:panel.separator",
                 )
-            if width >= 70:
-                return VSplit(
-                    [self._folder_window, self._message_window, self._detail_window],
-                    padding=1,
-                    padding_char="│",
-                    padding_style="class:panel.separator",
-                )
-            if self.state.mail_panel is MailPanel.FOLDERS:
-                return self._folder_window
-            if self.state.mail_panel is MailPanel.MESSAGES:
-                return self._message_window
-            return self._detail_window
+
+            active_content = (
+                self._detail_window
+                if self.state.mail_panel is MailPanel.DETAIL
+                else self._message_window
+            )
+            return VSplit(
+                [folder_column, HSplit([active_content], width=Dimension(weight=1))],
+                padding=1,
+                padding_char="│",
+                padding_style="class:panel.separator",
+            )
         if self.state.workspace is Workspace.RULES:
             if self.state.rules_view != "list":
                 return self._rules_detail_window
@@ -1350,6 +1556,7 @@ class TerminalRuntime:
         try:
             return await self.application.run_async()
         finally:
+            self._clear_pending_key_sequence()
             self._secret_buffer.text = ""
             await self.effects.close()
 

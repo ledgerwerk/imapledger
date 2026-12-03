@@ -5,6 +5,7 @@ from enum import Enum
 from typing import TYPE_CHECKING
 
 from ..routing_models import RuleSet as RoutingRuleSet
+from .folder_form import FolderCreateOverlay, FolderRenameOverlay
 from .jobs import JobState
 from .rule_run_form import RuleRunOverlay
 
@@ -29,6 +30,29 @@ class MailPanel(str, Enum):
     MESSAGES = "messages"
     DETAIL = "detail"
 
+
+
+class MessageSection(str, Enum):
+    BODY = "body"
+    DECISION = "decision"
+    IMAGES = "images"
+    HEADERS = "headers"
+    MIME = "mime"
+
+
+
+class NoticeLevel(str, Enum):
+    INFO = "info"
+    SUCCESS = "success"
+    WARNING = "warning"
+    ERROR = "error"
+
+
+@dataclass(frozen=True, slots=True)
+class Notice:
+    message: str
+    level: NoticeLevel = NoticeLevel.INFO
+    sticky: bool = False
 
 class UiMode(str, Enum):
     NORMAL = "normal"
@@ -79,6 +103,11 @@ class EditorOverlay:
     multiline: bool = False
     secret: bool = False
     field_label: str | None = None
+    read_only: bool = False
+    save_key: str | None = None
+    cancel_key: str = "Esc"
+    validation_error: str | None = None
+    dirty: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,10 +146,12 @@ class WorkbenchState:
     message_index: int = 0
     rows: tuple[MailSummary, ...] = ()  # type: ignore[name-defined]
     message_filter: str = ""
+    server_search_query: str = ""
     highlighted_message: MessageRef | None = None
     opened_message: MessageRef | None = None
     opened_detail: MessageDetail | None = None  # type: ignore[name-defined]
-    detail_view: str = "body"
+    detail_view: MessageSection = MessageSection.BODY
+    expanded_detail_sections: frozenset[MessageSection] = frozenset({MessageSection.BODY})
     detail_scroll: int = 0
     evaluation_ref: MessageRef | None = None
     evaluation: RoutingPlan | None = None
@@ -135,10 +166,21 @@ class WorkbenchState:
     image_running: bool = False
     evaluation_read_only: bool = False
     status: str = ""
+    notice: Notice | None = None
+    pending_key_sequence: tuple[str, ...] = ()
     connection_status: str = "DISCONNECTED"
     account_key: str = ""
     activity: tuple[str, ...] = ()
-    overlay: EditorOverlay | MenuOverlay | ConfirmOverlay | PaletteOverlay | RuleRunOverlay | None = None
+    overlay: (
+        EditorOverlay
+        | MenuOverlay
+        | ConfirmOverlay
+        | PaletteOverlay
+        | RuleRunOverlay
+        | FolderCreateOverlay
+        | FolderRenameOverlay
+        | None
+    ) = None
     routing_rules: RoutingRuleSet = field(default_factory=RoutingRuleSet)
     rules_error: str | None = None
     rules_view: str = "list"

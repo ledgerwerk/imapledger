@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 
+from ..mailbox import UnsafeMailboxOperation
+from .folder_form import FolderCreateOverlay, FolderRenameOverlay, folder_form_request
 from .jobs import PROGRESS_RESULT_PAGE_SIZE, JobState, selected_job_item
 from .rule_run_form import RULE_RUN_FIELDS, RuleRunOverlay
 from .state import ConfirmOverlay, MailPanel, UiMode, WorkbenchState, Workspace
@@ -20,7 +22,12 @@ class ActionSpec:
     views: frozenset[str] | None = None
 
     operation_id: str | None = None
+    key_sequences: tuple[tuple[str, ...], ...] = ()
 
+    @property
+    def display_keys(self) -> tuple[str, ...]:
+        sequences = tuple("gg" if sequence == ("g", "g") else " ".join(sequence) for sequence in self.key_sequences)
+        return (*self.keys, *sequences)
 
 @dataclass(frozen=True, slots=True)
 class ActionResolution:
@@ -29,12 +36,20 @@ class ActionResolution:
     reason: str | None = None
 
 
+
+@dataclass(frozen=True, slots=True)
+class ActionContext:
+    workspace: Workspace
+    mode: UiMode
+    panel: MailPanel | None
+    view: str
+
 ACTION_SPECS = (
-    ActionSpec("workspace.mail", ("1",), "Mail", "Workspace"),
-    ActionSpec("workspace.rules", ("2",), "Rules", "Workspace"),
-    ActionSpec("workspace.jobs", ("3",), "Jobs", "Workspace"),
-    ActionSpec("workspace.config-ledger", ("4",), "Config Ledger", "Workspace"),
-    ActionSpec("workspace.system", ("5",), "System", "Workspace"),
+    ActionSpec("workspace.mail", ("1",), "Mail", "Workspace", key_sequences=(("g", "m"),)),
+    ActionSpec("workspace.rules", ("2",), "Rules", "Workspace", key_sequences=(("g", "r"),)),
+    ActionSpec("workspace.jobs", ("3",), "Jobs", "Workspace", key_sequences=(("g", "j"),)),
+    ActionSpec("workspace.config-ledger", ("4",), "Config Ledger", "Workspace", key_sequences=(("g", "c"),)),
+    ActionSpec("workspace.system", ("5",), "System", "Workspace", key_sequences=(("g", "s"),)),
     ActionSpec("jobs.next", ("j", "down"), "Next job", "Jobs", Workspace.JOBS, priority=1, views=frozenset({"list"})),
     ActionSpec(
         "jobs.previous", ("k", "up"), "Previous job", "Jobs", Workspace.JOBS, priority=1, views=frozenset({"list"})
@@ -80,12 +95,13 @@ ACTION_SPECS = (
     ),
     ActionSpec(
         "jobs.page.first",
-        ("g",),
+        ("home",),
         "First saved result page",
         "Jobs",
         Workspace.JOBS,
         priority=2,
         views=frozenset({"detail", "errors"}),
+        key_sequences=(("g", "g"),),
     ),
     ActionSpec(
         "jobs.page.last",
@@ -270,12 +286,13 @@ ACTION_SPECS = (
     ),
     ActionSpec(
         "rules.detail.top",
-        ("g", "home"),
+        ("home",),
         "Top of Rules detail",
         "Rules",
         Workspace.RULES,
         priority=1,
         views=frozenset({"detail-pane", "detail", "learning-preview", "migration", "test", "toml"}),
+        key_sequences=(("g", "g"),),
     ),
     ActionSpec(
         "rules.detail.bottom",
@@ -509,12 +526,13 @@ ACTION_SPECS = (
     ),
     ActionSpec(
         "mail.detail.top",
-        ("g",),
+        ("home",),
         "Top of detail",
         "Navigation",
         Workspace.MAIL,
         priority=1,
         panels=frozenset({MailPanel.DETAIL}),
+        key_sequences=(("g", "g"),),
     ),
     ActionSpec(
         "mail.detail.bottom",
@@ -546,7 +564,7 @@ ACTION_SPECS = (
     ActionSpec(
         "mail.detail.body",
         ("b",),
-        "Body tab",
+        "Open Body section",
         "Mail",
         Workspace.MAIL,
         priority=10,
@@ -555,7 +573,7 @@ ACTION_SPECS = (
     ActionSpec(
         "mail.detail.decision",
         ("v",),
-        "Decision tab",
+        "Open Decision section",
         "Mail",
         Workspace.MAIL,
         priority=10,
@@ -564,7 +582,7 @@ ACTION_SPECS = (
     ActionSpec(
         "mail.detail.images",
         ("M",),
-        "Images tab",
+        "Open Images section",
         "Mail",
         Workspace.MAIL,
         priority=10,
@@ -573,17 +591,61 @@ ACTION_SPECS = (
     ActionSpec(
         "mail.detail.headers",
         ("u",),
-        "Headers tab",
+        "Open Headers section",
         "Mail",
         Workspace.MAIL,
         priority=10,
+        panels=frozenset({MailPanel.DETAIL}),
+    ),
+    ActionSpec(
+        "mail.detail.mime",
+        ("m",),
+        "Open MIME section",
+        "Mail",
+        Workspace.MAIL,
+        priority=10,
+        panels=frozenset({MailPanel.DETAIL}),
+    ),
+    ActionSpec(
+        "mail.detail.section.next",
+        ("J",),
+        "Next detail section",
+        "Navigation",
+        Workspace.MAIL,
+        priority=1,
+        panels=frozenset({MailPanel.DETAIL}),
+    ),
+    ActionSpec(
+        "mail.detail.section.previous",
+        ("K",),
+        "Previous detail section",
+        "Navigation",
+        Workspace.MAIL,
+        priority=1,
+        panels=frozenset({MailPanel.DETAIL}),
+    ),
+    ActionSpec(
+        "mail.detail.toggle",
+        ("enter", "space"),
+        "Toggle detail section",
+        "Navigation",
+        Workspace.MAIL,
+        priority=1,
         panels=frozenset({MailPanel.DETAIL}),
     ),
     ActionSpec("list.page-down", ("pagedown",), "Page down", "Navigation", Workspace.MAIL, priority=2),
     ActionSpec("list.page-up", ("pageup",), "Page up", "Navigation", Workspace.MAIL, priority=3),
     ActionSpec("list.next", ("j", "down"), "Next item", "Navigation", Workspace.MAIL, priority=2),
     ActionSpec("list.previous", ("k", "up"), "Previous item", "Navigation", Workspace.MAIL, priority=3),
-    ActionSpec("list.first", ("g", "home"), "First item", "Navigation", Workspace.MAIL, priority=3),
+    ActionSpec(
+        "list.first",
+        ("home",),
+        "First item",
+        "Navigation",
+        Workspace.MAIL,
+        priority=3,
+        key_sequences=(("g", "g"),),
+    ),
     ActionSpec("list.last", ("G", "end"), "Last item", "Navigation", Workspace.MAIL, priority=3),
     ActionSpec("mail.open", ("enter",), "Open or inspect", "Mail", Workspace.MAIL, priority=1),
     ActionSpec(
@@ -668,9 +730,19 @@ ACTION_SPECS = (
         panels=frozenset({MailPanel.FOLDERS}),
     ),
     ActionSpec(
+        "mail.search",
+        (),
+        "Search current mailbox",
+        "Mail",
+        Workspace.MAIL,
+        priority=9,
+        panels=frozenset({MailPanel.MESSAGES, MailPanel.DETAIL}),
+        key_sequences=(("g", "/"),),
+    ),
+    ActionSpec(
         "mail.rule-run",
         ("X",),
-        "Rule run options",
+        "Run rules…",
         "Mail",
         Workspace.MAIL,
         priority=10,
@@ -729,6 +801,79 @@ ACTION_SPECS = (
         Workspace.MAIL,
         priority=12,
         panels=frozenset({MailPanel.MESSAGES, MailPanel.DETAIL}),
+    ),
+    ActionSpec(
+        "folder-form.next-field",
+        ("tab", "j", "down"),
+        "Next field",
+        "Folder form",
+        workspace=Workspace.MAIL,
+        modes=frozenset({UiMode.FORM}),
+        priority=1,
+    ),
+    ActionSpec(
+        "folder-form.previous-field",
+        ("s-tab", "k", "up"),
+        "Previous field",
+        "Folder form",
+        workspace=Workspace.MAIL,
+        modes=frozenset({UiMode.FORM}),
+        priority=1,
+    ),
+    ActionSpec(
+        "folder-form.previous-parent",
+        ("h", "left"),
+        "Previous parent",
+        "Folder form",
+        workspace=Workspace.MAIL,
+        modes=frozenset({UiMode.FORM}),
+        priority=1,
+    ),
+    ActionSpec(
+        "folder-form.next-parent",
+        ("l", "right"),
+        "Next parent",
+        "Folder form",
+        workspace=Workspace.MAIL,
+        modes=frozenset({UiMode.FORM}),
+        priority=1,
+    ),
+    ActionSpec(
+        "folder-form.first-field",
+        ("home",),
+        "Parent field",
+        "Folder form",
+        workspace=Workspace.MAIL,
+        modes=frozenset({UiMode.FORM}),
+        key_sequences=(("g", "g"),),
+        priority=1,
+    ),
+    ActionSpec(
+        "folder-form.last-field",
+        ("end",),
+        "Name field",
+        "Folder form",
+        workspace=Workspace.MAIL,
+        modes=frozenset({UiMode.FORM}),
+        priority=1,
+    ),
+    ActionSpec(
+        "folder-form.submit",
+        ("enter", "c-s"),
+        "Create or rename folder",
+        "Folder form",
+        workspace=Workspace.MAIL,
+        modes=frozenset({UiMode.FORM}),
+        priority=1,
+    ),
+    ActionSpec(
+        "folder-form.cancel",
+        ("escape",),
+        "Cancel folder form",
+        "Folder form",
+        workspace=Workspace.MAIL,
+        modes=frozenset({UiMode.FORM}),
+        priority=1,
     ),
     ActionSpec(
         "rule-run-form.next-field",
@@ -816,6 +961,7 @@ ACTION_SPECS = (
         "First field or folder",
         "Rule run",
         modes=frozenset({UiMode.FORM}),
+        key_sequences=(("g", "g"),),
         priority=1,
     ),
     ActionSpec(
@@ -903,7 +1049,40 @@ _SESSION_ACTIONS = frozenset(
 
 
 def action_for_key(key: str, state: WorkbenchState) -> ActionSpec | None:
-    if state.mode is UiMode.FORM and isinstance(state.overlay, RuleRunOverlay):
+    context = action_context(state)
+    sequence = ("g", "g") if key == "gg" else tuple(key.split()) if " " in key else ()
+    if sequence:
+        return _sequence_action(sequence, context)
+    if context.mode is UiMode.FORM and isinstance(state.overlay, (FolderCreateOverlay, FolderRenameOverlay)):
+        if key == "escape":
+            return _ACTION_BY_ID["folder-form.cancel"]
+        if key in {"enter", "c-s"}:
+            if (
+                key == "enter"
+                and isinstance(state.overlay, FolderCreateOverlay)
+                and state.overlay.draft.field_index == 0
+            ):
+                return _ACTION_BY_ID["folder-form.next-field"]
+            return _ACTION_BY_ID["folder-form.submit"]
+        if isinstance(state.overlay, FolderCreateOverlay):
+            if key == "tab":
+                return _ACTION_BY_ID["folder-form.next-field"]
+            if key == "s-tab":
+                return _ACTION_BY_ID["folder-form.previous-field"]
+            if key in {"home", "end"}:
+                action_id = "folder-form.first-field" if key == "home" else "folder-form.last-field"
+                return _ACTION_BY_ID[action_id]
+            if state.overlay.draft.field_index == 0:
+                if key in {"j", "down"}:
+                    return _ACTION_BY_ID["folder-form.next-field"]
+                if key in {"k", "up"}:
+                    return _ACTION_BY_ID["folder-form.previous-field"]
+                if key in {"h", "left"}:
+                    return _ACTION_BY_ID["folder-form.previous-parent"]
+                if key in {"l", "right"}:
+                    return _ACTION_BY_ID["folder-form.next-parent"]
+        return None
+    if context.mode is UiMode.FORM and isinstance(state.overlay, RuleRunOverlay):
         draft = state.overlay.draft
         if key == "escape":
             action_id = "rule-run-form.close-folders" if draft.folder_picker_open else "rule-run-form.cancel"
@@ -917,18 +1096,24 @@ def action_for_key(key: str, state: WorkbenchState) -> ActionSpec | None:
                 return _ACTION_BY_ID["rule-run-form.submit"]
             action_id = "rule-run-form.toggle" if draft.field_index in {1, 5} else "rule-run-form.next-value"
             return _ACTION_BY_ID[action_id]
-    if state.mode is UiMode.HELP:
+        return next(
+            (spec for spec in ACTION_SPECS if spec.id.startswith("rule-run-form.") and key in spec.keys),
+            None,
+        )
+    if context.mode is UiMode.HELP:
         return _ACTION_BY_ID["global.close"] if key in {"escape", "q", "h", "?"} else None
-    if state.mode is UiMode.EDIT:
+    if context.mode is UiMode.EDIT:
         overlay = state.overlay
         if key == "escape":
             return _ACTION_BY_ID["global.close"]
+        if getattr(overlay, "read_only", False):
+            return None
         if key == "enter" and getattr(overlay, "multiline", False):
             return None
         if key in {"enter", "c-s"}:
             return _ACTION_BY_ID["editor.submit"]
         return None
-    if state.mode is UiMode.CONFIRM:
+    if context.mode is UiMode.CONFIRM:
         overlay = state.overlay
         if isinstance(overlay, ConfirmOverlay) and key == "d":
             if overlay.confirm_kind == "mail.apply":
@@ -947,17 +1132,17 @@ def action_for_key(key: str, state: WorkbenchState) -> ActionSpec | None:
         if key == "y":
             return _ACTION_BY_ID["confirm.yes"]
         return None
-    if state.mode is UiMode.MENU:
+    if context.mode is UiMode.MENU:
         if key in {"escape", "q"}:
             return _ACTION_BY_ID["global.close"]
         return next((spec for spec in ACTION_SPECS if key in spec.keys and UiMode.MENU in spec.modes), None)
-    if state.mode is UiMode.SEARCH:
+    if context.mode is UiMode.SEARCH:
         if key == "escape":
             return _ACTION_BY_ID["global.close"]
         return next((spec for spec in ACTION_SPECS if key in spec.keys and UiMode.SEARCH in spec.modes), None)
     if (
-        state.workspace is Workspace.JOBS
-        and state.mode is UiMode.NORMAL
+        context.workspace is Workspace.JOBS
+        and context.mode is UiMode.NORMAL
         and key == "G"
         and state.jobs_view in {"detail", "errors"}
         and state.selected_progress_run_id is not None
@@ -966,11 +1151,7 @@ def action_for_key(key: str, state: WorkbenchState) -> ActionSpec | None:
     candidates = (
         spec
         for spec in ACTION_SPECS
-        if key in spec.keys
-        and state.mode in spec.modes
-        and spec.workspace in (None, state.workspace)
-        and (spec.panels is None or state.mail_panel in spec.panels)
-        and (spec.views is None or _state_view(state) in spec.views)
+        if key in spec.keys and action_matches_context(spec, context)
     )
     return min(candidates, key=lambda spec: (spec.workspace is None, spec.panels is None, spec.priority), default=None)
 
@@ -998,6 +1179,14 @@ def action_availability(spec: ActionSpec, state: WorkbenchState) -> ActionResolu
         "mail.preview-rules",
     }:
         return ActionResolution(spec, False, "A session operation is still running.")
+    if spec.id == "folder-form.submit":
+        overlay = state.overlay
+        if not isinstance(overlay, (FolderCreateOverlay, FolderRenameOverlay)):
+            return ActionResolution(spec, False, "Folder form is unavailable.")
+        try:
+            folder_form_request(overlay)
+        except UnsafeMailboxOperation as exc:
+            return ActionResolution(spec, False, str(exc))
     if spec.id == "rule-run-form.submit":
         overlay = state.overlay
         if not isinstance(overlay, RuleRunOverlay) or not overlay.draft.folders:
@@ -1050,6 +1239,40 @@ def _state_view(state: WorkbenchState) -> str:
     return state.rules_view
 
 
+
+
+def action_context(state: WorkbenchState) -> ActionContext:
+    return ActionContext(
+        workspace=state.workspace,
+        mode=state.mode,
+        panel=state.mail_panel if state.workspace is Workspace.MAIL else None,
+        view=_state_view(state),
+    )
+
+def action_matches_context(
+    spec: ActionSpec,
+    context: ActionContext,
+    *,
+    mode: UiMode | None = None,
+) -> bool:
+    active_mode = context.mode if mode is None else mode
+    return (
+        active_mode in spec.modes
+        and spec.workspace in (None, context.workspace)
+        and (spec.panels is None or context.panel in spec.panels)
+        and (spec.views is None or context.view in spec.views)
+    )
+
+
+
+def _sequence_action(sequence: tuple[str, ...], context: ActionContext) -> ActionSpec | None:
+    candidates = (
+        spec
+        for spec in ACTION_SPECS
+        if sequence in spec.key_sequences and action_matches_context(spec, context)
+    )
+    return min(candidates, key=lambda spec: (spec.workspace is None, spec.panels is None, spec.priority), default=None)
+
 def _selected_jobs_item(state: WorkbenchState) -> object | None:
     if state.selected_progress_run_id:
         return next(
@@ -1101,7 +1324,8 @@ def _job_action_available(spec: ActionSpec, state: WorkbenchState) -> bool:
 
 
 def visible_actions(state: WorkbenchState) -> tuple[ActionSpec, ...]:
-    if state.mode is UiMode.FORM:
+    context = action_context(state)
+    if context.mode is UiMode.FORM:
         return tuple(
             sorted(
                 (
@@ -1118,15 +1342,13 @@ def visible_actions(state: WorkbenchState) -> tuple[ActionSpec, ...]:
                 key=lambda spec: spec.priority,
             )
         )
+    context = replace(context, mode=UiMode.NORMAL)
     return tuple(
         sorted(
             (
                 spec
                 for spec in ACTION_SPECS
-                if spec.workspace in (None, state.workspace)
-                and UiMode.NORMAL in spec.modes
-                and (spec.panels is None or state.mail_panel in spec.panels)
-                and (spec.views is None or _state_view(state) in spec.views)
+                if action_matches_context(spec, context)
                 and any(
                     (resolution := resolve_key(key, replace(state, mode=UiMode.NORMAL))) is not None
                     and resolution.spec is spec

@@ -1,5 +1,5 @@
-from imapledger.terminal.actions import action_for_key, visible_actions
-from imapledger.terminal.state import MailPanel, WorkbenchState, Workspace
+from imapledger.terminal.actions import action_context, action_for_key, visible_actions
+from imapledger.terminal.state import EditorOverlay, MailPanel, UiMode, WorkbenchState, Workspace
 
 
 def test_global_workspace_keys_resolve_without_focus_traversal() -> None:
@@ -8,6 +8,40 @@ def test_global_workspace_keys_resolve_without_focus_traversal() -> None:
     assert action_for_key("4", state).id == "workspace.config-ledger"
     assert action_for_key("5", state).id == "workspace.system"
 
+
+
+def test_action_context_and_multi_key_resolution() -> None:
+    state = WorkbenchState(workspace=Workspace.MAIL, mail_panel=MailPanel.DETAIL)
+    context = action_context(state)
+
+    assert context.workspace is Workspace.MAIL
+    assert context.mode is state.mode
+    assert context.panel is MailPanel.DETAIL
+    assert context.view == state.rules_view
+    assert action_for_key("gg", state).id == "mail.detail.top"
+    assert action_for_key("g g", state).id == "mail.detail.top"
+    assert action_for_key("g m", state).id == "workspace.mail"
+    assert action_for_key("g r", state).id == "workspace.rules"
+    assert action_for_key("g", state) is None
+
+
+
+def test_sequence_aliases_are_visible_and_palette_actions_follow_context() -> None:
+    from imapledger.terminal.components.command_palette import matching_actions
+    from imapledger.terminal.components.footer import footer_fragments
+    from imapledger.terminal.components.help import help_fragments
+
+    detail = WorkbenchState(workspace=Workspace.MAIL, mail_panel=MailPanel.DETAIL)
+    help_state = WorkbenchState(workspace=Workspace.MAIL, mail_panel=MailPanel.DETAIL, mode=UiMode.HELP)
+    help_text = "".join(text for _, text in help_fragments(help_state))
+    footer_text = "".join(text for _, text in footer_fragments(detail, width=2000))
+
+    assert "gg" in help_text and "g m" in help_text
+    assert "gg" in footer_text and "g m" in footer_text
+    assert any(action.spec.id == "mail.detail.top" for action in matching_actions("gg", detail))
+
+    folders = WorkbenchState(workspace=Workspace.MAIL, mail_panel=MailPanel.FOLDERS)
+    assert not matching_actions("top of detail", folders)
 
 def test_action_registry_exposes_current_global_and_workspace_actions() -> None:
     state = WorkbenchState(workspace=Workspace.MAIL)
@@ -18,6 +52,14 @@ def test_action_registry_exposes_current_global_and_workspace_actions() -> None:
     assert "workspace.config-ledger" in action_ids
 
 
+def test_read_only_editor_only_allows_cancel() -> None:
+    state = WorkbenchState(mode=UiMode.EDIT, overlay=EditorOverlay("preview", "Preview", read_only=True))
+
+    assert action_for_key("enter", state) is None
+    assert action_for_key("c-s", state) is None
+    assert action_for_key("escape", state).id == "global.close"
+
+
 def test_mail_action_resolution_respects_active_panel() -> None:
     folders = WorkbenchState()
     messages = WorkbenchState(mail_panel=MailPanel.MESSAGES)
@@ -26,7 +68,12 @@ def test_mail_action_resolution_respects_active_panel() -> None:
     assert action_for_key("/", folders) is None
     assert action_for_key("/", messages).id == "mail.filter"
     assert action_for_key("j", detail).id == "mail.detail.scroll-down"
-    assert action_for_key("g", detail).id == "mail.detail.top"
+    assert action_for_key("gg", detail).id == "mail.detail.top"
+    assert action_for_key("g /", detail).id == "mail.search"
+    assert action_for_key("m", detail).id == "mail.detail.mime"
+    assert action_for_key("enter", detail).id == "mail.detail.toggle"
+    assert action_for_key("J", detail).id == "mail.detail.section.next"
+    assert action_for_key("K", detail).id == "mail.detail.section.previous"
     assert action_for_key("i", detail).id == "mail.images.embedded"
     assert action_for_key("M", detail).id == "mail.detail.images"
     assert action_for_key("I", detail).id == "mail.images.remote"

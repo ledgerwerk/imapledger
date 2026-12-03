@@ -1,11 +1,13 @@
-from imapledger.application.folders import FolderRenameRequest
+from dataclasses import replace
+
+from imapledger.application.folders import FolderCreateRequest, FolderDeleteRequest, FolderRenameRequest
 from imapledger.mail_service import MessageDetail
 from imapledger.mailbox import FolderInfo, MailboxItem
 from imapledger.message import MailMessage, MailSummary
 from imapledger.terminal.effects import EffectEvent
 from imapledger.terminal.reducer import reduce, reduce_event
 from imapledger.terminal.selectors import visible_messages
-from imapledger.terminal.state import MailPanel, MessageRef, PageState, RequestToken, WorkbenchState
+from imapledger.terminal.state import MailPanel, MessageRef, MessageSection, PageState, RequestToken, WorkbenchState
 
 
 def _summary(uid: int) -> MailSummary:
@@ -31,6 +33,43 @@ def test_folder_cursor_movement_does_not_load_folder_or_body() -> None:
     assert [effect.kind for effect in opened.effects] == ["mail.list_messages"]
     assert opened.effects[0].payload == ("Archive", 50, 0, "newest")
 
+
+
+
+def test_server_search_uses_paged_summary_effect_and_preserves_search_for_next_page() -> None:
+    state = WorkbenchState(
+        connection_status="CONNECTED",
+        selected_folder="INBOX",
+        page=PageState(folder="INBOX", uidvalidity=42, total=3, has_next=True),
+        mail_panel=MailPanel.MESSAGES,
+        rows=(_summary(3),),
+        message_filter="old filter",
+    )
+
+    opened = reduce(state, "mail.search")
+    assert opened.state.mode.value == "edit"
+    assert opened.state.overlay.kind == "mail.search"
+    submitted = reduce(opened.state, "editor.submit", " invoice ")
+
+    assert submitted.effects[0].kind == "mail.list_messages"
+    assert submitted.effects[0].payload == ("INBOX", 50, 0, "newest", "invoice")
+    assert submitted.state.server_search_query == "invoice"
+    assert submitted.state.message_filter == ""
+    assert submitted.state.page.total == 0
+
+    loaded_page = replace(
+        submitted.state,
+        page=PageState(folder="INBOX", uidvalidity=42, total=120, has_next=True),
+        rows=(_summary(3),),
+    )
+    next_page = reduce(loaded_page, "mail.page.next")
+    assert next_page.effects[0].payload == ("INBOX", 50, 50, "newest", "invoice")
+
+    filter_editor = reduce(loaded_page, "mail.filter")
+    filtered = reduce(filter_editor.state, "editor.submit", "subject 3")
+    assert filtered.effects == ()
+    assert filtered.state.server_search_query == "invoice"
+    assert filtered.state.message_filter == "subject 3"
 
 def test_pending_folder_mutation_blocks_conflicts_and_surfaces_stale_read_generation() -> None:
     from imapledger.application.folders import FolderCreateRequest
@@ -141,19 +180,31 @@ def test_local_filter_changes_visible_selection_without_network_effects() -> Non
     assert opened.effects[0].payload.uid == 18
 
 
-def test_detail_tabs_and_scrolling_are_local_state_only() -> None:
+def test_detail_sections_expand_progressively_without_side_effects() -> None:
+    from imapledger.terminal.components.detail_view import detail_rows
+
     message = MailMessage(uid=17, subject="subject", sender="sender", recipients=(), date="date", body="line 1\nline 2")
     detail = MessageDetail("INBOX", 42, MailboxItem(17, message))
     state = WorkbenchState(mail_panel=MailPanel.DETAIL, opened_detail=detail)
+    initial_text = "".join(text for _, text in detail_rows(state, width=80))
 
-    tab = reduce(state, "mail.detail.images")
-    scrolled = reduce(tab.state, "mail.detail.scroll-down")
-    bottom = reduce(scrolled.state, "mail.detail.bottom")
+    decision = reduce(state, "mail.detail.decision")
+    decision_text = "".join(text for _, text in detail_rows(decision.state, width=80))
+    collapsed = reduce(decision.state, "mail.detail.toggle")
+    images = reduce(state, "mail.detail.images")
+    mime = reduce(state, "mail.detail.mime")
 
-    assert tab.state.detail_view == "images"
-    assert tab.effects == scrolled.effects == bottom.effects == ()
-    assert scrolled.state.detail_scroll == 1
-    assert bottom.state.detail_scroll > scrolled.state.detail_scroll
+    assert state.expanded_detail_sections == frozenset({MessageSection.BODY})
+    assert "▾ Body" in initial_text and "▸ Decision" in initial_text
+    assert decision.state.detail_view is MessageSection.DECISION
+    assert MessageSection.BODY in decision.state.expanded_detail_sections
+    assert MessageSection.DECISION in decision.state.expanded_detail_sections
+    assert "No rule evaluation yet. Press c to evaluate explicitly." in decision_text
+    assert collapsed.state.expanded_detail_sections == frozenset({MessageSection.BODY})
+    assert images.state.detail_view is MessageSection.IMAGES
+    assert MessageSection.IMAGES in images.state.expanded_detail_sections
+    assert mime.state.detail_view is MessageSection.MIME
+    assert decision.effects == collapsed.effects == images.effects == mime.effects == ()
 
 
 def test_page_viewport_navigation_does_not_change_server_page() -> None:
@@ -210,3 +261,231 @@ def test_renaming_inactive_folder_preserves_open_message_detail() -> None:
     assert transition.state.selected_folder == "INBOX"
     assert transition.state.opened_detail is detail
     assert transition.state.folder_generation == 2
+
+
+
+def test_create_refreshes_folder_catalog_without_clearing_open_message() -> None:
+    ref = MessageRef("account", "INBOX", 9, 17)
+    detail = object()
+    evaluation = object()
+    image_report = object()
+    state = WorkbenchState(
+        connection_status="CONNECTED",
+        selected_folder="INBOX",
+        page=PageState(folder="INBOX", uidvalidity=9),
+        rows=(_summary(17),),
+        opened_message=ref,
+        opened_detail=detail,
+        evaluation_ref=ref,
+        evaluation=evaluation,
+        image_report=image_report,
+        folder_generation=1,
+        folder_mutation_running=True,
+    )
+    transition = reduce_event(
+        state,
+        EffectEvent(
+            "mail.create_folder",
+            FolderCreateRequest("INBOX.Receipts"),
+            RequestToken(session_generation=0, folder_generation=1),
+            result=object(),
+        ),
+    )
+
+    assert transition.state.folder_mutation_running is False
+    assert transition.state.folder_generation == 2
+    assert transition.state.selected_folder == "INBOX"
+    assert transition.state.opened_detail is detail
+    assert transition.state.evaluation is evaluation
+    assert transition.state.image_report is image_report
+    assert [effect.kind for effect in transition.effects] == ["mail.list_folders"]
+
+    refreshed = reduce_event(
+        transition.state,
+        EffectEvent(
+            "mail.list_folders",
+            None,
+            transition.effects[0].token,
+            result=(
+                FolderInfo("INBOX", ".", frozenset(), None, None),
+                FolderInfo("INBOX.Receipts", ".", frozenset(), None, None),
+            ),
+        ),
+    )
+    assert refreshed.state.opened_detail is detail
+    assert refreshed.effects[-1].kind == "mail.list_messages"
+    assert refreshed.effects[-1].payload == ("INBOX", 50, 0, "newest")
+
+
+def test_active_rename_clears_stale_state_and_loads_new_folder_page_after_refresh() -> None:
+    ref = MessageRef("account", "INBOX.Junk", 9, 17)
+    state = WorkbenchState(
+        connection_status="CONNECTED",
+        folders=(
+            FolderInfo("INBOX", ".", frozenset(), None, None),
+            FolderInfo("INBOX.Junk", ".", frozenset(), None, None),
+        ),
+        folder_index=1,
+        selected_folder="INBOX.Junk",
+        page=PageState(
+            folder="INBOX.Junk",
+            uidvalidity=9,
+            offset=50,
+            limit=25,
+            total=100,
+            has_previous=True,
+            has_next=True,
+        ),
+        rows=(_summary(17),),
+        highlighted_message=ref,
+        opened_message=ref,
+        opened_detail=object(),
+        detail_view="headers",
+        detail_scroll=8,
+        evaluation_ref=ref,
+        evaluation=object(),
+        evaluation_origins=(("rule", "recipe"),),
+        evaluation_running=True,
+        evaluation_read_only=True,
+        image_report=object(),
+        remote_image_report=object(),
+        images_loaded=2,
+        image_running=True,
+        folder_generation=3,
+        message_generation=4,
+        evaluation_generation=5,
+        image_generation=6,
+        folder_mutation_running=True,
+    )
+    transition = reduce_event(
+        state,
+        EffectEvent(
+            "mail.rename_folder",
+            FolderRenameRequest("INBOX.Junk", "INBOX.Bills"),
+            RequestToken(session_generation=0, folder_generation=3),
+            result=object(),
+        ),
+    )
+
+    assert transition.state.selected_folder == "INBOX.Bills"
+    assert transition.state.page.folder == "INBOX.Bills"
+    assert transition.state.page.offset == 0
+    assert transition.state.rows == ()
+    assert transition.state.highlighted_message is None
+    assert transition.state.opened_message is None
+    assert transition.state.opened_detail is None
+    assert transition.state.detail_view == "body"
+    assert transition.state.detail_scroll == 0
+    assert transition.state.evaluation is None
+    assert transition.state.evaluation_origins == ()
+    assert not transition.state.evaluation_running
+    assert not transition.state.evaluation_read_only
+    assert transition.state.image_report is None
+    assert transition.state.remote_image_report is None
+    assert transition.state.images_loaded is None
+    assert not transition.state.image_running
+    assert transition.state.message_generation == 5
+    assert transition.state.evaluation_generation == 6
+    assert transition.state.image_generation == 7
+
+    refreshed = reduce_event(
+        transition.state,
+        EffectEvent(
+            "mail.list_folders",
+            None,
+            transition.effects[0].token,
+            result=(
+                FolderInfo("INBOX", ".", frozenset(), None, None),
+                FolderInfo("INBOX.Bills", ".", frozenset(), None, None),
+            ),
+        ),
+    )
+    assert refreshed.state.selected_folder == "INBOX.Bills"
+    assert refreshed.effects[-1].kind == "mail.list_messages"
+    assert refreshed.effects[-1].payload == ("INBOX.Bills", 25, 0, "newest")
+
+
+def test_active_delete_selects_nearby_folder_and_clears_stale_state() -> None:
+    ref = MessageRef("account", "Archive", 9, 17)
+    state = WorkbenchState(
+        connection_status="CONNECTED",
+        folders=(
+            FolderInfo("INBOX", ".", frozenset(), None, None),
+            FolderInfo("Archive", ".", frozenset(), None, None),
+            FolderInfo("Sent", ".", frozenset(), None, None),
+        ),
+        folder_index=1,
+        selected_folder="Archive",
+        page=PageState(folder="Archive", uidvalidity=9, offset=20, limit=10, total=30),
+        rows=(_summary(17),),
+        highlighted_message=ref,
+        opened_message=ref,
+        opened_detail=object(),
+        evaluation=object(),
+        image_report=object(),
+        folder_generation=2,
+        folder_mutation_running=True,
+    )
+    transition = reduce_event(
+        state,
+        EffectEvent(
+            "mail.delete_folder",
+            FolderDeleteRequest("Archive"),
+            RequestToken(session_generation=0, folder_generation=2),
+            result=object(),
+        ),
+    )
+
+    assert transition.state.selected_folder == "INBOX"
+    assert transition.state.folder_index == 0
+    assert transition.state.page.folder == "INBOX"
+    assert transition.state.page.offset == 0
+    assert transition.state.rows == ()
+    assert transition.state.highlighted_message is None
+    assert transition.state.opened_message is None
+    assert transition.state.opened_detail is None
+    assert transition.state.evaluation is None
+    assert transition.state.image_report is None
+
+    refreshed = reduce_event(
+        transition.state,
+        EffectEvent(
+            "mail.list_folders",
+            None,
+            transition.effects[0].token,
+            result=(
+                FolderInfo("INBOX", ".", frozenset(), None, None),
+                FolderInfo("Sent", ".", frozenset(), None, None),
+            ),
+        ),
+    )
+    assert refreshed.state.selected_folder == "INBOX"
+    assert refreshed.effects[-1].kind == "mail.list_messages"
+    assert refreshed.effects[-1].payload == ("INBOX", 10, 0, "newest")
+
+
+def test_folder_mutation_errors_keep_catalog_and_hide_backend_payload() -> None:
+    folders = (FolderInfo("INBOX", ".", frozenset(), None, None), FolderInfo("Archive", ".", frozenset(), None, None))
+    state = WorkbenchState(
+        connection_status="CONNECTED",
+        folders=folders,
+        selected_folder="INBOX",
+        folder_generation=3,
+        folder_mutation_running=True,
+    )
+    for error_type in ("UnsafeMailboxOperation", "RuntimeError"):
+        failed = reduce_event(
+            state,
+            EffectEvent(
+                "mail.delete_folder",
+                FolderDeleteRequest("Archive"),
+                RequestToken(session_generation=0, folder_generation=3),
+                error_type=error_type,
+            ),
+        )
+        assert failed.state.folders is folders
+        assert failed.state.selected_folder == "INBOX"
+        assert not failed.state.folder_mutation_running
+        assert error_type in failed.state.status
+        assert "RAW_SERVER_DATA" not in failed.state.status
+        assert failed.effects == ()

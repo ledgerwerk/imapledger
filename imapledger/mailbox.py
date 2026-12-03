@@ -2078,6 +2078,22 @@ class BrowserMailbox:
                 summaries.append(_skipped_summary(uid, "message summary unavailable"))
         return tuple(summaries)
 
+    def search_uids(self, query: str) -> tuple[int, ...]:
+        query = query.strip()
+        if not query:
+            raise ValueError("search query must not be empty")
+        try:
+            found = self._require_client().search(["TEXT", query])
+        except Exception as exc:
+            raise _operation_error(
+                operation="imap_search_messages",
+                message="server-side message search failed",
+                exc=exc,
+                folder=self._folder,
+                selector="TEXT query",
+            ) from exc
+        return tuple(sorted({int(uid) for uid in found}))
+
     def fetch_summaries(self, uids: Sequence[int]) -> tuple[MailSummary, ...]:
         if not uids:
             return ()

@@ -15,6 +15,7 @@ from imapledger.terminal.config_ledger import (
     ConfigLedgerMutationOutcome,
     ConfigPullApplyRequest,
     ConfigPullToken,
+    ConfigPushRequest,
     config_pull_token,
     redact_config_diff,
     redact_config_text,
@@ -339,3 +340,40 @@ def test_sensitive_config_ledger_views_are_hidden() -> None:
 
     assert "private-value" not in redact_config_text(secret_text)
     assert "private-value" not in redact_config_diff(secret_diff)
+
+
+
+def test_config_push_requires_review_then_explicit_confirmation(tmp_path: Path) -> None:
+    state = replace(
+        initial_state("CONNECTED"),
+        workspace=Workspace.CONFIG_LEDGER,
+        config_store_folder="Config Ledger",
+        config_ledger_selected_tool="example",
+    )
+    editor = reduce(state, "config.push")
+    assert isinstance(editor.state.overlay, EditorOverlay)
+    assert editor.state.overlay.kind == "config.push"
+
+    path = tmp_path / "local settings.toml"
+    reviewed = reduce(
+        editor.state,
+        "editor.submit",
+        f'tool = "example"\npath = "{path}"\n',
+    )
+    assert isinstance(reviewed.state.overlay, ConfirmOverlay)
+    assert reviewed.state.overlay.confirm_kind == "config.push.apply"
+    assert "Likely plaintext secrets remain blocked." in reviewed.state.overlay.lines
+    assert "The local file is read only; this writes one remote snapshot." in reviewed.state.overlay.lines
+    assert reviewed.effects == ()
+
+    cancelled = reduce(reviewed.state, "confirm.no")
+    assert cancelled.effects == ()
+    assert not cancelled.state.config_ledger_mutation_running
+
+    confirmed = reduce(reviewed.state, "confirm.yes")
+    assert confirmed.effects[0].kind == "config.ledger.push"
+    assert isinstance(confirmed.effects[0].payload, ConfigPushRequest)
+    assert confirmed.effects[0].payload.path == path
+    assert not confirmed.effects[0].payload.allow_sensitive_plaintext
+    assert not confirmed.effects[0].payload.resolve_conflict
+    assert confirmed.state.config_ledger_mutation_running

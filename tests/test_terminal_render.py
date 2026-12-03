@@ -1,21 +1,36 @@
 from dataclasses import replace
 from types import SimpleNamespace
 
+from prompt_toolkit.data_structures import Size
+from prompt_toolkit.layout import VSplit
+from prompt_toolkit.output import DummyOutput
 from prompt_toolkit.utils import get_cwidth
 
+from imapledger.application.session import AppSession
 from imapledger.mail_service import MessageDetail
 from imapledger.mailbox import FolderInfo, MailboxItem
-from imapledger.message import MailMessage, MailSummary
+from imapledger.message import MailMessage, MailSummary, parse_message
+from imapledger.terminal.app import TerminalRuntime
 from imapledger.terminal.components.detail_view import detail_rows
 from imapledger.terminal.components.footer import footer_fragments
 from imapledger.terminal.components.help import help_fragments
 from imapledger.terminal.components.jobs_view import _live_row
 from imapledger.terminal.components.list_view import folder_rows, message_rows
 from imapledger.terminal.components.rule_run_form import rule_run_form_fragments
+from imapledger.terminal.components.status import notice_line, status_line
 from imapledger.terminal.render import workspace_header
 from imapledger.terminal.rule_run_form import RuleRunDraft, RuleRunOverlay
 from imapledger.terminal.sanitize import terminal_safe, truncate_display_width
-from imapledger.terminal.state import MailPanel, UiMode, WorkbenchState, Workspace
+from imapledger.terminal.state import (
+    MailPanel,
+    MessageSection,
+    Notice,
+    NoticeLevel,
+    PageState,
+    UiMode,
+    WorkbenchState,
+    Workspace,
+)
 from imapledger.terminal.theme import build_style, color_enabled_from_environment
 
 
@@ -84,6 +99,119 @@ def test_detail_body_is_terminal_safe_and_header_collapses_narrowly() -> None:
     assert len(header) <= 40
 
 
+def test_detail_body_discloses_plain_and_safe_html_sources() -> None:
+    plain = MailMessage(
+        uid=1,
+        subject="plain",
+        sender="sender",
+        recipients=(),
+        date="date",
+        body="Plain text body",
+        body_source="plain",
+    )
+    html = parse_message(
+        2,
+        b"Content-Type: text/html; charset=utf-8\r\n\r\n<html><body><p>Readable HTML body</p></body></html>",
+        max_body_chars=100,
+    )
+
+    plain_rows = detail_rows(
+        WorkbenchState(opened_detail=MessageDetail("INBOX", 42, MailboxItem(1, plain))),
+        width=80,
+    )
+    html_rows = detail_rows(
+        WorkbenchState(opened_detail=MessageDetail("INBOX", 42, MailboxItem(2, html))),
+        width=80,
+    )
+    plain_text = "".join(text for _, text in plain_rows)
+    html_text = "".join(text for _, text in html_rows)
+
+    assert "Body · plain text" in plain_text
+    assert "Body · HTML → safe text" in html_text
+    assert "Readable HTML body" in html_text
+    assert "<html>" not in html_text
+
+
+
+def test_mime_section_shows_structure_without_raw_source() -> None:
+    raw = (
+        b"From: sender@example.org\r\n"
+        b"Subject: multipart\r\n"
+        b"MIME-Version: 1.0\r\n"
+        b'Content-Type: multipart/alternative; boundary="boundary"\r\n\r\n'
+        b"--boundary\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nPLAIN BODY SECRET\r\n"
+        b"--boundary\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<html>HTML BODY SECRET</html>\r\n"
+        b"--boundary--\r\n"
+    )
+    message = parse_message(3, raw, max_body_chars=200)
+    state = WorkbenchState(
+        mail_panel=MailPanel.DETAIL,
+        opened_detail=MessageDetail("INBOX", 42, MailboxItem(3, message)),
+        detail_view=MessageSection.MIME,
+        expanded_detail_sections=frozenset({MessageSection.MIME}),
+    )
+    rendered = "".join(text for _, text in detail_rows(state, width=80))
+
+    assert message.mime_structure == ("multipart/alternative", "  text/plain", "  text/html")
+    assert "multipart/alternative" in rendered
+    assert "text/plain" in rendered and "text/html" in rendered
+    assert "PLAIN BODY SECRET" not in rendered and "HTML BODY SECRET" not in rendered
+    assert "Content-Type" not in rendered
+    assert "Raw message source is not displayed." in rendered
+
+
+
+
+def test_status_keeps_workspace_context_separate_from_transient_notices() -> None:
+    message = MailSummary(44063, "Anne C.", "Invoice", "date", "<44063>", None, frozenset())
+    state = WorkbenchState(
+        selected_folder="INBOX.Junk",
+        page=PageState(folder="INBOX.Junk", uidvalidity=1, total=24964),
+        rows=(message,),
+        connection_status="CONNECTED",
+        rule_service_available=True,
+        notice=Notice("Folder created: INBOX.Receipts", NoticeLevel.SUCCESS),
+    )
+
+    persistent = "".join(text for _, text in status_line(state, width=160))
+    notice = notice_line(state, width=160)
+    notice_text = "".join(text for _, text in notice)
+
+    assert "INBOX.Junk · 1/24964 · UID 44063 · unread" in persistent
+    assert "CONNECTED · JEV ready · 0 jobs" in persistent
+    assert "Folder created" not in persistent
+    assert notice_text == "Folder created: INBOX.Receipts"
+    assert notice[0][0] == "class:notice.success"
+
+
+def test_status_context_summarizes_rules_and_running_jobs() -> None:
+    rules = SimpleNamespace(
+        rules=tuple(SimpleNamespace(id="advertisement", enabled=True) for _ in range(4))
+    )
+    rules_status = "".join(
+        text
+        for _, text in status_line(
+            WorkbenchState(workspace=Workspace.RULES, routing_rules=rules),
+            width=160,
+        )
+    )
+    run = SimpleNamespace(scanned_count=37, match_count=12, error_count=0)
+    job = SimpleNamespace(
+        status="running",
+        progress=(("INBOX", run),),
+        live_error_count=0,
+    )
+    jobs_status = "".join(
+        text
+        for _, text in status_line(
+            WorkbenchState(workspace=Workspace.JOBS, jobs=(job,), connection_status="CONNECTED"),
+            width=160,
+        )
+    )
+
+    assert "4 rules · advertisement · enabled" in rules_status
+    assert "RUNNING · 37 scanned · 12 matched · 0 errors" in jobs_status
+    assert "CONNECTED · JEV unavailable · 1 job" in jobs_status
 def test_footer_shortcuts_are_derived_from_action_registry() -> None:
     state = WorkbenchState()
 
@@ -195,10 +323,16 @@ def test_theme_has_semantic_color_and_readable_monochrome_styles() -> None:
 def test_message_job_and_footer_fragments_use_semantic_status_classes() -> None:
     unread = MailSummary(1, "sender", "subject", "date", "<1>", None, frozenset())
     seen = replace(unread, uid=2, flags=frozenset({b"\\Seen"}))
-    state = WorkbenchState(mail_panel=MailPanel.MESSAGES, rows=(unread, seen))
+    flagged = replace(unread, uid=3, flags=frozenset({b"\\Flagged"}))
+    state = WorkbenchState(mail_panel=MailPanel.MESSAGES, rows=(unread, seen, flagged))
     message_styles = [style for style, _ in message_rows(state, width=80, focused=True)]
     assert any("class:list.selected" in style and "class:list.unread" in style for style in message_styles)
     assert any("class:list.read" in style for style in message_styles)
+    message_text = "".join(text for _, text in message_rows(state, width=80, focused=True))
+    assert "★" in message_text
+    assert any("class:message.flagged" in style for style in message_styles)
+    flagged_style = build_style(color=False).get_attrs_for_style_str("class:message.flagged")
+    assert flagged_style.bold and flagged_style.underline
 
     preview_row = SimpleNamespace(
         source_folder="INBOX",
@@ -244,3 +378,73 @@ def test_header_and_panel_titles_use_semantic_focus_and_connection_classes() -> 
     assert message_rows(messages, width=40, focused=True)[0][0] == "class:panel.title.focused"
     detail = replace(connected, mail_panel=MailPanel.DETAIL)
     assert detail_rows(detail, width=40)[0][0] == "class:panel.title.focused"
+
+
+
+def test_mail_layout_uses_compact_standard_and_weighted_wide_panes(tmp_path) -> None:
+    session = AppSession(tmp_path / "missing.toml")
+    session.load_local()
+    runtime = TerminalRuntime(session, output=DummyOutput())
+    detail = object()
+    state = replace(
+        runtime.state,
+        mail_panel=MailPanel.DETAIL,
+        folder_index=2,
+        message_index=4,
+        opened_message=object(),
+        opened_detail=detail,
+        detail_view="headers",
+        detail_scroll=7,
+    )
+    runtime.state = state
+    preserved = (
+        state.folder_index,
+        state.message_index,
+        state.opened_message,
+        state.opened_detail,
+        state.detail_view,
+        state.detail_scroll,
+    )
+
+    try:
+        for width, height in ((80, 24), (100, 30), (140, 40), (180, 50)):
+            runtime.application.output.get_size = lambda width=width, height=height: Size(rows=height, columns=width)
+            container = runtime._workspace_container(runtime._terminal_width())
+            assert runtime._terminal_width() == width
+            assert runtime._terminal_height() == height
+            assert runtime.state is state
+            assert (
+                runtime.state.folder_index,
+                runtime.state.message_index,
+                runtime.state.opened_message,
+                runtime.state.opened_detail,
+                runtime.state.detail_view,
+                runtime.state.detail_scroll,
+            ) == preserved
+
+            if width < 90:
+                assert container is runtime._detail_window
+            elif width < 140:
+                assert isinstance(container, VSplit)
+                assert len(container.children) == 2
+                assert container.children[0].children == [runtime._folder_window]
+                assert container.children[1].children == [runtime._detail_window]
+            else:
+                assert isinstance(container, VSplit)
+                assert len(container.children) == 3
+                assert container.children[0].children == [runtime._folder_window]
+                assert container.children[1].children == [runtime._message_window]
+                assert container.children[2].children == [runtime._detail_window]
+                assert container.children[0].width.preferred == 26
+                assert container.children[0].width.min == 22
+                assert container.children[0].width.max == 28
+                assert container.children[1].width.weight == 45
+                assert container.children[2].width.weight == 55
+
+        runtime.state = replace(state, mail_panel=MailPanel.MESSAGES)
+        runtime.application.output.get_size = lambda: Size(rows=30, columns=100)
+        standard = runtime._workspace_container(runtime._terminal_width())
+        assert isinstance(standard, VSplit)
+        assert standard.children[1].children == [runtime._message_window]
+    finally:
+        runtime.close()

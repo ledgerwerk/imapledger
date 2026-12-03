@@ -6,7 +6,7 @@ Start the prompt_toolkit interface with:
 imapledger ui
 ```
 
-For feature parity testing, the legacy Textual frontend remains available with `imapledger ui --textual`. The interfaces share application services. The prompt_toolkit interface is keyboard-driven and does not require a mouse.
+imapledger has one interactive frontend: the keyboard-first `prompt_toolkit` workbench launched by `imapledger ui`. The interface shares application services and does not require a mouse.
 
 ## Workspaces and navigation
 

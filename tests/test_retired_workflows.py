@@ -19,7 +19,6 @@ def test_retired_category_modules_have_no_runtime_exports() -> None:
         "imapledger.rule_service",
         "imapledger.rule_test_service",
         "imapledger.settings_service",
-        "imapledger.tui.legacy_clean",
     )
 
     for module_name in modules:

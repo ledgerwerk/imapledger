@@ -120,6 +120,44 @@ class MailService:
         _log_timing("ui.folder_page", started, message_count=len(page.items), page_size=limit)
         return page
 
+    def search_messages(
+        self,
+        folder: str,
+        query: str,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        sort: MessageSort = MessageSort.NEWEST,
+    ) -> MessagePage:
+        started = time.monotonic()
+        query = query.strip()
+        if not query:
+            raise ValueError("search query must not be empty")
+        if limit < 1 or offset < 0:
+            raise ValueError("limit must be positive and offset must be non-negative")
+        if not isinstance(sort, MessageSort):
+            raise ValueError("sort must be a MessageSort")
+        with self._open_browser(folder) as mailbox:
+            uids = mailbox.search_uids(query)
+            total = len(uids)
+            ordered_uids = tuple(reversed(uids)) if sort is MessageSort.NEWEST else uids
+            page_uids = ordered_uids[offset : offset + limit]
+            items = mailbox.fetch_summaries(page_uids)
+            uidvalidity = mailbox.uidvalidity
+        page = MessagePage(
+            folder=folder,
+            uidvalidity=uidvalidity,
+            offset=offset,
+            limit=limit,
+            sort=sort,
+            total=total,
+            items=items,
+            has_previous=offset > 0,
+            has_next=offset + len(items) < total,
+        )
+        _log_timing("ui.message_search", started, match_count=total, page_size=len(items))
+        return page
+
     def get_message(self, folder: str, uid: int) -> MessageDetail:
         started = time.monotonic()
         with self._open_browser(folder) as mailbox:

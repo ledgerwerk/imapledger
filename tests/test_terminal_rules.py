@@ -118,6 +118,7 @@ def test_rule_editor_validates_toml_and_emits_only_a_rules_effect() -> None:
     assert invalid.effects == ()
     assert invalid.state.mode is UiMode.EDIT
     assert "Rule editor:" in invalid.state.status
+    assert invalid.state.overlay.validation_error
 
     valid_text = '''type = "semantic"
 id = "new-rule"
@@ -370,3 +371,38 @@ def test_matcher_selection_stays_visible_and_detail_focus_scrolls() -> None:
     assert "matcher-29" in rendered
     focused = reduce(state, "rules.panel.next").state
     assert action_for_key("j", focused).id == "rules.detail.down"
+
+
+
+def test_empty_rules_view_offers_recipes_without_assuming_a_rule_exists() -> None:
+    from imapledger.terminal.components.rules_view import rule_list_rows, rules_detail_rows
+
+    state = _rules_state(rules=RuleSet())
+    rendered = "".join(text for _, text in rule_list_rows(state, width=80, focused=True))
+    assert "No rules" in rendered
+    assert action_for_key("r", state).id == "rules.recipes"
+
+    catalog = reduce(state, "rules.recipes")
+    assert catalog.state.rules_view == "recipes"
+    recipe_rows = "".join(text for _, text in rules_detail_rows(catalog.state, width=80))
+    assert "Recipe catalog" in recipe_rows
+    assert "spam" in recipe_rows.lower()
+
+
+def test_rule_removal_confirmation_only_removes_definition() -> None:
+    state = _rules_state(rules=RuleSet((_rule("spam"),)))
+    review = reduce(state, "rules.remove")
+
+    assert isinstance(review.state.overlay, ConfirmOverlay)
+    assert review.state.overlay.destructive
+    assert "Only the rule definition is removed. No mail action is performed." in review.state.overlay.lines
+    assert review.effects == ()
+
+    cancelled = reduce(review.state, "confirm.no")
+    assert cancelled.effects == ()
+    confirmed = reduce(review.state, "confirm.yes")
+    request = confirmed.effects[0].payload
+    assert confirmed.effects[0].kind == "rules.mutate"
+    assert isinstance(request, RuleMutationRequest)
+    assert request.operation == "rule.remove"
+    assert not confirmed.state.action_running
