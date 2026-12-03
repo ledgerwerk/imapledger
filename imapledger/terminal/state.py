@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from ..routing_models import RuleSet as RoutingRuleSet
 from .jobs import JobState
+from .rule_run_form import RuleRunOverlay
 
 if TYPE_CHECKING:
     from ..image_analysis import ImageAnalysisReport, ImageSkip
@@ -32,6 +33,7 @@ class MailPanel(str, Enum):
 class UiMode(str, Enum):
     NORMAL = "normal"
     SEARCH = "search"
+    FORM = "form"
     EDIT = "edit"
     CONFIRM = "confirm"
     MENU = "menu"
@@ -136,7 +138,7 @@ class WorkbenchState:
     connection_status: str = "DISCONNECTED"
     account_key: str = ""
     activity: tuple[str, ...] = ()
-    overlay: EditorOverlay | MenuOverlay | ConfirmOverlay | PaletteOverlay | None = None
+    overlay: EditorOverlay | MenuOverlay | ConfirmOverlay | PaletteOverlay | RuleRunOverlay | None = None
     routing_rules: RoutingRuleSet = field(default_factory=RoutingRuleSet)
     rules_error: str | None = None
     rules_view: str = "list"
@@ -181,13 +183,17 @@ class WorkbenchState:
     job_index: int = 0
     jobs_view: str = "list"
     job_scroll: int = 0
+    job_follow_tail: bool = False
+    job_new_rows_while_paused: int = 0
     jobs_filter: str = ""
     jobs_notice: str = ""
     selected_progress_run_id: str | None = None
     progress_results: tuple[object, ...] = ()
-    progress_results_limit_reached: bool = False
+    progress_results_offset: int = 0
+    progress_results_total: int = 0
     progress_errors: tuple[object, ...] = ()
-    progress_errors_limit_reached: bool = False
+    progress_errors_offset: int = 0
+    progress_errors_total: int = 0
     jobs_loading: bool = False
     progress_load_id: str | None = None
     job_detail_loading: bool = False

@@ -6,7 +6,7 @@ from prompt_toolkit.formatted_text import StyleAndTextTuples
 
 from ...routing_models import RoutingPlan
 from ..sanitize import terminal_line, terminal_safe, truncate_display_width
-from ..state import WorkbenchState
+from ..state import MailPanel, WorkbenchState
 
 if TYPE_CHECKING:
     from ...image_analysis import ImageAnalysisReport
@@ -16,7 +16,8 @@ _TABS = ("body", "decision", "images", "headers")
 
 
 def detail_rows(state: WorkbenchState, *, width: int) -> StyleAndTextTuples:
-    fragments: StyleAndTextTuples = [("class:header", " MESSAGE DETAIL ·")]
+    title_style = "class:panel.title.focused" if state.mail_panel is MailPanel.DETAIL else "class:panel.title"
+    fragments: StyleAndTextTuples = [(title_style, " MESSAGE DETAIL ·")]
     for tab in _TABS:
         style = "class:list.selected" if state.detail_view == tab else "class:muted"
         fragments.append((style, f" {tab.title()}"))

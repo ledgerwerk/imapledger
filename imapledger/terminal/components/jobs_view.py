@@ -2,7 +2,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ..jobs import JobResultRow, JobState, job_items, selected_job_item
+from ..jobs import (
+    LIVE_RESULT_RETENTION,
+    PROGRESS_RESULT_PAGE_SIZE,
+    JobResultRow,
+    JobState,
+    job_items,
+    selected_job_item,
+)
 from ..sanitize import terminal_line, truncate_display_width
 from ..state import WorkbenchState
 
@@ -10,12 +17,24 @@ if TYPE_CHECKING:
     from ..progress_store import MessageResult, ProgressRun
 
 
-def jobs_rows(state: WorkbenchState, *, width: int) -> list[tuple[str, str]]:
+def jobs_rows(state: WorkbenchState, *, width: int, height: int = 24) -> list[tuple[str, str]]:
+    visible_rows = visible_result_capacity(state, height)
     if state.jobs_view == "detail":
-        return _detail_rows(state, width)
+        return _detail_rows(state, width, visible_rows)
     if state.jobs_view == "errors":
-        return _error_rows(state, width)
+        return _error_rows(state, width, visible_rows)
     return _list_rows(state, width)
+
+
+def visible_result_capacity(state: WorkbenchState, height: int) -> int:
+    item = _selected_detail_item(state)
+    if state.jobs_view == "detail":
+        header_lines = 10 + len(item.progress) + bool(item.row_count_dropped) if isinstance(item, JobState) else 9
+    elif state.jobs_view == "errors":
+        header_lines = 4 + bool(item.row_count_dropped) if isinstance(item, JobState) else 3
+    else:
+        header_lines = 6
+    return max(5, height - 3 - header_lines)
 
 
 def _list_rows(state: WorkbenchState, width: int) -> list[tuple[str, str]]:
@@ -63,13 +82,18 @@ def _list_rows(state: WorkbenchState, width: int) -> list[tuple[str, str]]:
                 f"{getattr(item, 'scanned_count', 0):>7} "
                 f"{getattr(item, 'error_count', 0):>7} {getattr(item, 'id', '')[:8]}"
             )
-        style = "class:list.selected" if selected else ""
+        if isinstance(item, JobState):
+            apply = getattr(item.request, "apply", False)
+        else:
+            apply = str(getattr(item, "mode", "preview")).lower() == "apply"
+        mode_style = "class:job.apply" if apply else "class:job.preview"
+        style = " ".join(filter(None, ("class:list.selected" if selected else "", mode_style)))
         text = truncate_display_width(terminal_line(row), width)
         fragments.append((style, text + "\n"))
     return fragments
 
 
-def _detail_rows(state: WorkbenchState, width: int) -> list[tuple[str, str]]:
+def _detail_rows(state: WorkbenchState, width: int, visible_rows: int) -> list[tuple[str, str]]:
     item = _selected_detail_item(state)
     if item is None:
         return [("class:muted", "No job or progress run is selected.\n")]
@@ -78,24 +102,26 @@ def _detail_rows(state: WorkbenchState, width: int) -> list[tuple[str, str]]:
         request = item.request
         folders = tuple(terminal_line(str(folder)) for folder in getattr(request, "folders", ()))
         rule_scope = terminal_line(str(getattr(request, "rule_scope", None) or "all enabled"))
-        mode = "apply" if getattr(request, "apply", False) else "preview"
+        mode = "APPLY" if getattr(request, "apply", False) else "PREVIEW"
+        status = item.status.replace("-", " ").upper()
+        limit = getattr(request, "limit", None)
+        limit_text = f"{limit} per folder" if limit is not None else "unlimited per folder"
+        scanned, matched, moved, errors = _job_totals(item)
         fragments.extend(
             [
-                ("class:header", f" Active job {item.id}\n"),
+                ("class:header", f" Active job {item.id} · {status}\n"),
+                ("", terminal_line(f" Started: {item.created_at}    Updated: {item.updated_at}") + "\n"),
+                ("", f" Mode: {mode}    Folders: {', '.join(folders)}\n"),
                 (
                     "",
-                    terminal_line(f" Status: {item.status}    Started: {item.created_at}") + "\n",
+                    f" Rule: {rule_scope}    Limit: {limit_text}    Sort: "
+                    f"{terminal_line(str(getattr(request, 'sort', 'oldest')))}\n",
                 ),
                 (
                     "",
-                    terminal_line(f" Updated: {item.updated_at}    Mode: {mode}") + "\n",
-                ),
-                ("", terminal_line(f" Folders: {', '.join(folders)}") + "\n"),
-                (
-                    "",
-                    f" Rule: {rule_scope}    "
-                    f"Limit: {getattr(request, 'limit', None) or 'unlimited'}    "
-                    f"Sort: {getattr(request, 'sort', 'oldest')}\n",
+                    f" Progress: {scanned} scanned"
+                    + (f" / max {limit} per folder" if limit is not None else "")
+                    + f" · {matched} matched · {moved} moved · {errors} errors\n",
                 ),
             ]
         )
@@ -103,13 +129,36 @@ def _detail_rows(state: WorkbenchState, width: int) -> list[tuple[str, str]]:
             title = terminal_line(item.error_title)
             detail = terminal_line(item.error_detail or "")
             fragments.append(("class:error", f" {title}\n {detail}\n"))
+        if item.row_count_dropped:
+            fragments.append(
+                (
+                    "class:warning",
+                    f" Live view retains newest {LIVE_RESULT_RETENTION:,} of {item.row_count_total:,} results. "
+                    "Use the saved run after completion to page through full history.\n",
+                )
+            )
         for folder, run in item.progress:
             fragments.append(("class:muted", terminal_line(_progress_summary(folder, run)) + "\n"))
-        rows = item.rows_slice(state.job_scroll, 20)
+        if state.job_follow_tail:
+            follow_text = (
+                " LIVE · following newest results\n"
+                if item.status in {"running", "stop-requested"}
+                else " TAIL · showing newest results\n"
+            )
+        else:
+            follow_text = f" PAUSED · {state.job_new_rows_while_paused} newer results · G follow live\n"
+        fragments.append(("class:muted", follow_text))
+        maximum = max(item.row_count - visible_rows, 0)
+        start_offset = maximum if state.job_follow_tail else min(state.job_scroll, maximum)
+        rows = item.rows_slice(start_offset, visible_rows)
         if item.row_count:
-            start = state.job_scroll + 1
-            end = state.job_scroll + len(rows)
-            fragments.append(("class:muted", f" Showing result rows {start}-{end} of {item.row_count}.\n"))
+            range_text = (
+                f" Showing retained result rows {start_offset + 1}-{start_offset + len(rows)} "
+                f"of {item.row_count} ({item.row_count_total} total).\n"
+                if item.row_count_dropped
+                else f" Showing result rows {start_offset + 1}-{start_offset + len(rows)} of {item.row_count_total}.\n"
+            )
+            fragments.append(("class:muted", range_text))
         if rows:
             heading = (
                 "\n Results · source folder, UID, outcome, rule, method/provenance, "
@@ -164,46 +213,93 @@ def _detail_rows(state: WorkbenchState, width: int) -> list[tuple[str, str]]:
     )
     if state.job_detail_loading:
         fragments.append(("class:muted", " Loading stored results…\n"))
-    rows = state.progress_results[state.job_scroll : state.job_scroll + 20]
-    if state.progress_results:
-        fragments.append(("class:header", "\n Stored results · method/provenance is unknown\n"))
-        if state.progress_results_limit_reached:
-            fragments.append(("class:muted", " Stored result rows are capped at 500 in this view.\n"))
-        start = state.job_scroll + 1
-        end = state.job_scroll + len(rows)
-        fragments.append(("class:muted", f" Showing result rows {start}-{end} of {len(state.progress_results)}.\n"))
+    rows = state.progress_results[state.job_scroll : state.job_scroll + visible_rows]
+    if rows or state.progress_results_total:
+        page_start = state.progress_results_offset + 1
+        page_end = min(state.progress_results_offset + PROGRESS_RESULT_PAGE_SIZE, state.progress_results_total)
+        page_number = state.progress_results_offset // PROGRESS_RESULT_PAGE_SIZE + 1
+        page_count = (state.progress_results_total + PROGRESS_RESULT_PAGE_SIZE - 1) // PROGRESS_RESULT_PAGE_SIZE
+        fragments.append(
+            (
+                "class:header",
+                f"\n Stored results {page_start:,}–{page_end:,} of {state.progress_results_total:,} · "
+                f"page {page_number}/{page_count} · method/provenance is unknown\n",
+            )
+        )
+    if rows:
+        start = state.progress_results_offset + state.job_scroll + 1
+        end = state.progress_results_offset + state.job_scroll + len(rows)
+        fragments.append(("class:muted", f" Showing rows {start}-{end} within this page.\n"))
         for result in rows:
             fragments.append(_stored_row(run, result, width))
-    elif not state.job_detail_loading:
+    elif not state.job_detail_loading and not state.progress_results_total:
         fragments.append(("class:muted", "\n No per-message results are stored for this run.\n"))
     return fragments
 
 
-def _error_rows(state: WorkbenchState, width: int) -> list[tuple[str, str]]:
+def _error_rows(state: WorkbenchState, width: int, visible_rows: int) -> list[tuple[str, str]]:
     item = _selected_detail_item(state)
-    fragments: list[tuple[str, str]] = [("class:header", " Stored errors · safe error codes only\n")]
+    fragments: list[tuple[str, str]] = [("class:header", " Errors · safe error codes only\n")]
     if isinstance(item, JobState):
-        error_count = item.live_error_count
-        visible = item.error_rows_slice(state.job_scroll, 20)
+        retained_count = item.retained_error_count
+        total_count = item.live_error_count
         source = None
+        maximum = max(retained_count - visible_rows, 0)
+        start_offset = maximum if state.job_follow_tail else min(state.job_scroll, maximum)
+        visible = item.error_rows_slice(start_offset, visible_rows)
+        if item.row_count_dropped:
+            fragments.append(
+                (
+                    "class:warning",
+                    f" Live view retains newest {LIVE_RESULT_RETENTION:,} of {item.row_count_total:,} results. "
+                    "Use the saved run after completion to page through full history.\n",
+                )
+            )
+        follow_text = (
+            " LIVE · following newest errors\n"
+            if state.job_follow_tail
+            else f" PAUSED · {state.job_new_rows_while_paused} newer results · G follow live\n"
+        )
+        fragments.append(("class:muted", follow_text))
+        if retained_count:
+            range_text = (
+                f" Showing retained errors {start_offset + 1}-{start_offset + len(visible)} of "
+                f"{retained_count} ({total_count} total).\n"
+                if item.row_count_dropped
+                else f" Showing errors {start_offset + 1}-{start_offset + len(visible)} of {total_count}.\n"
+            )
+            fragments.append(("class:muted", range_text))
     else:
         errors = state.progress_errors
-        error_count = len(errors)
-        visible = errors[state.job_scroll : state.job_scroll + 20]
+        visible = errors[state.job_scroll : state.job_scroll + visible_rows]
         source = getattr(item, "source_folder", "")
         if state.job_detail_loading:
             fragments.append(("class:muted", " Loading stored errors…\n"))
-        if state.progress_errors_limit_reached:
-            fragments.append(("class:muted", " Stored error rows are capped at 500 in this view.\n"))
-    if error_count:
-        start = state.job_scroll + 1
-        end = state.job_scroll + len(visible)
-        fragments.append(("class:muted", f" Showing errors {start}-{end} of {error_count}.\n"))
-        for error in visible:
-            text = _error_text(error, source)
-            fragments.append(("class:error", truncate_display_width(terminal_line(text), width) + "\n"))
-    elif not state.job_detail_loading:
-        fragments.append(("class:muted", " No stored errors for this selection.\n"))
+        if state.progress_errors_total:
+            page_start = state.progress_errors_offset + 1
+            page_end = min(state.progress_errors_offset + PROGRESS_RESULT_PAGE_SIZE, state.progress_errors_total)
+            page_number = state.progress_errors_offset // PROGRESS_RESULT_PAGE_SIZE + 1
+            page_count = (state.progress_errors_total + PROGRESS_RESULT_PAGE_SIZE - 1) // PROGRESS_RESULT_PAGE_SIZE
+            fragments.append(
+                (
+                    "class:muted",
+                    f" Stored errors {page_start:,}–{page_end:,} of {state.progress_errors_total:,} · "
+                    f"page {page_number}/{page_count}.\n",
+                )
+            )
+        if visible:
+            start_offset = state.progress_errors_offset + state.job_scroll
+            fragments.append(
+                (
+                    "class:muted",
+                    f" Showing error rows {start_offset + 1}-{start_offset + len(visible)} within this page.\n",
+                )
+            )
+    for error in visible:
+        text = _error_text(error, source)
+        fragments.append(("class:outcome.error class:error", truncate_display_width(terminal_line(text), width) + "\n"))
+    if not visible and not state.job_detail_loading:
+        fragments.append(("class:muted", " No errors are available for this selection.\n"))
     return fragments
 
 
@@ -220,6 +316,14 @@ def _selected_detail_item(state: WorkbenchState) -> object | None:
             item,
         )
     return item
+
+
+def _job_totals(job: JobState) -> tuple[int, int, int, int]:
+    scanned = sum(getattr(run, "scanned_count", 0) for _folder, run in job.progress)
+    matched = sum(getattr(run, "match_count", 0) for _folder, run in job.progress)
+    moved = sum(getattr(run, "moved_count", 0) for _folder, run in job.progress)
+    errors = max(job.live_error_count, sum(getattr(run, "error_count", 0) for _folder, run in job.progress))
+    return scanned, matched, moved, errors
 
 
 def _job_counts(job: JobState) -> tuple[int, int]:
@@ -250,7 +354,21 @@ def _live_row(row: JobResultRow, width: int) -> tuple[str, str]:
         f"{method_text}  {row.action}  {row.destination or '-'}  "
         f"applied={row.applied} confirmed={row.confirmed}  {row.error_code or '-'}"
     )
-    style = "class:error" if row.error_code else ""
+    outcome = row.outcome.lower().replace("_", "-")
+    outcome_style = (
+        "class:outcome.error"
+        if row.error_code
+        else {
+            "match": "class:outcome.match",
+            "no-match": "class:outcome.no-match",
+            "would-move": "class:outcome.would-move",
+            "moved": "class:outcome.moved",
+        }.get(outcome, "class:status")
+    )
+    mode_style = "class:job.apply" if row.applied else "class:job.preview"
+    style = f"{mode_style} {outcome_style}"
+    if row.error_code:
+        style += " class:error"
     return style, truncate_display_width(terminal_line(text), width) + "\n"
 
 
@@ -262,7 +380,21 @@ def _stored_row(run: ProgressRun, result: MessageResult, width: int) -> tuple[st
         f"Unknown  {action_text}  {result.destination or '-'}  "
         f"applied={result.applied} confirmed={result.confirmed}  {result.error_code or '-'}"
     )
-    style = "class:error" if result.error_code else ""
+    outcome = result.outcome.lower().replace("_", "-")
+    outcome_style = (
+        "class:outcome.error"
+        if result.error_code
+        else {
+            "match": "class:outcome.match",
+            "no-match": "class:outcome.no-match",
+            "would-move": "class:outcome.would-move",
+            "moved": "class:outcome.moved",
+        }.get(outcome, "class:status")
+    )
+    mode_style = "class:job.apply" if result.applied else "class:job.preview"
+    style = f"{mode_style} {outcome_style}"
+    if result.error_code:
+        style += " class:error"
     return style, truncate_display_width(terminal_line(text), width) + "\n"
 
 

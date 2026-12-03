@@ -376,35 +376,69 @@ class ProgressStore:
             ).fetchone()
         return _result_from_row(row) if row is not None else None
 
-    def results(self, run_id: str, *, limit: int | None = None) -> tuple[MessageResult, ...]:
+    def results(
+        self,
+        run_id: str,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> tuple[MessageResult, ...]:
         run = self.get_run(run_id)
+        _validate_result_page(limit=limit, offset=offset, label="result")
         order = "ASC" if run.sort_direction == "oldest" else "DESC"
         query = f"SELECT * FROM message_results WHERE run_id = ? ORDER BY uid {order}"
         values: tuple[object, ...] = (run_id,)
         if limit is not None:
-            if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
-                raise ProgressStoreError("result list limit must be a positive integer")
-            query += " LIMIT ?"
-            values += (limit,)
+            query += " LIMIT ? OFFSET ?"
+            values += (limit, offset)
+        elif offset:
+            query += " LIMIT -1 OFFSET ?"
+            values += (offset,)
         with self._connection() as connection:
             rows = connection.execute(query, values).fetchall()
         return tuple(_result_from_row(row) for row in rows)
 
-    def errors(self, run_id: str, *, limit: int | None = None) -> tuple[MessageResult, ...]:
+    def errors(
+        self,
+        run_id: str,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> tuple[MessageResult, ...]:
         run = self.get_run(run_id)
+        _validate_result_page(limit=limit, offset=offset, label="error")
         order = "ASC" if run.sort_direction == "oldest" else "DESC"
         query = (
             f"SELECT * FROM message_results WHERE run_id = ? AND outcome IN ('error', 'blocked') ORDER BY uid {order}"
         )
         values: tuple[object, ...] = (run_id,)
         if limit is not None:
-            if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
-                raise ProgressStoreError("error list limit must be a positive integer")
-            query += " LIMIT ?"
-            values = (run_id, limit)
+            query += " LIMIT ? OFFSET ?"
+            values += (limit, offset)
+        elif offset:
+            query += " LIMIT -1 OFFSET ?"
+            values += (offset,)
         with self._connection() as connection:
             rows = connection.execute(query, values).fetchall()
         return tuple(_result_from_row(row) for row in rows)
+
+    def result_count(self, run_id: str) -> int:
+        self.get_run(run_id)
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT COUNT(*) FROM message_results WHERE run_id = ?",
+                (run_id,),
+            ).fetchone()
+        return int(row[0])
+
+    def error_result_count(self, run_id: str) -> int:
+        self.get_run(run_id)
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT COUNT(*) FROM message_results WHERE run_id = ? AND outcome IN ('error', 'blocked')",
+                (run_id,),
+            ).fetchone()
+        return int(row[0])
 
     def retry_errors(self, run_id: str, *, limit: int | None = None) -> tuple[int, ...]:
         error_rows = self.errors(run_id, limit=limit)
@@ -636,6 +670,13 @@ def _validate_run_identity(
         raise ProgressStoreError("full mode cannot have a rule scope")
     if sort_direction not in {"oldest", "newest"}:
         raise ProgressStoreError("sort direction must be oldest or newest")
+
+
+def _validate_result_page(*, limit: int | None, offset: int, label: str) -> None:
+    if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 1):
+        raise ProgressStoreError(f"{label} list limit must be a positive integer")
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+        raise ProgressStoreError(f"{label} list offset must be a non-negative integer")
 
 
 def _validate_result(

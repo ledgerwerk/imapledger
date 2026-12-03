@@ -177,6 +177,50 @@ def test_newest_cursor_moves_downward_and_single_rule_nonmatch_is_checkpointed(t
     assert tuple(result.uid for result in store.results(run.id, limit=1)) == (100,)
 
 
+@pytest.mark.parametrize(
+    ("sort_direction", "expected"),
+    [("oldest", (10, 20, 30)), ("newest", (30, 20, 10))],
+)
+def test_results_support_offsets_without_changing_sort_order(tmp_path, sort_direction, expected) -> None:
+    store = ProgressStore(tmp_path / "progress.sqlite3")
+    run = _begin(store, sort_direction=sort_direction)
+    for uid in (10, 20, 30):
+        store.record_result(run.id, uid=uid, outcome="no_match")
+
+    page = store.results(run.id, limit=1, offset=1)
+    remainder = store.results(run.id, offset=1)
+
+    assert tuple(result.uid for result in page) == (expected[1],)
+    assert tuple(result.uid for result in remainder) == expected[1:]
+    assert store.result_count(run.id) == 3
+
+
+def test_error_pagination_and_counts_match_retryable_outcomes(tmp_path) -> None:
+    store = ProgressStore(tmp_path / "progress.sqlite3")
+    run = _begin(store)
+    store.record_result(run.id, uid=1, outcome="no_match")
+    store.record_result(run.id, uid=2, outcome="error", error_code="RuntimeError")
+    store.record_result(run.id, uid=3, outcome="blocked")
+
+    page = store.errors(run.id, limit=1, offset=1)
+
+    assert tuple(result.uid for result in page) == (3,)
+    assert store.errors(run.id, offset=2) == ()
+    assert store.result_count(run.id) == 3
+    assert store.error_result_count(run.id) == store.get_run(run.id).error_count
+    assert store.error_result_count(run.id) == 2
+
+
+@pytest.mark.parametrize("method_name", ["results", "errors"])
+@pytest.mark.parametrize("offset", [-1, True])
+def test_result_page_rejects_negative_and_boolean_offsets(tmp_path, method_name, offset) -> None:
+    store = ProgressStore(tmp_path / "progress.sqlite3")
+    run = _begin(store)
+
+    with pytest.raises(ProgressStoreError, match="offset"):
+        getattr(store, method_name)(run.id, offset=offset)
+
+
 def test_progress_rows_do_not_expose_mail_content_or_password_fields(tmp_path) -> None:
     database = tmp_path / "progress.sqlite3"
     settings = _settings(username="sensitive-account@example.org")

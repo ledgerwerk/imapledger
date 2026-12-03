@@ -4,7 +4,7 @@ import asyncio
 from dataclasses import replace
 from pathlib import Path
 from queue import Empty, Queue
-from threading import Lock, RLock
+from threading import Lock, RLock, Timer
 
 from prompt_toolkit.application import Application
 from prompt_toolkit.buffer import Buffer
@@ -14,7 +14,6 @@ from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.layout import Dimension, DynamicContainer, HSplit, Layout, VSplit, Window
 from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
 from prompt_toolkit.layout.processors import PasswordProcessor
-from prompt_toolkit.styles import Style
 
 from ..application.folders import FolderManagementOperation
 from ..application.session import AppSession
@@ -28,9 +27,10 @@ from .components.detail_view import detail_rows
 from .components.editor import editor_prompt
 from .components.footer import footer_fragments
 from .components.help import help_fragments
-from .components.jobs_view import jobs_rows
+from .components.jobs_view import jobs_rows, visible_result_capacity
 from .components.list_view import folder_rows, message_rows
 from .components.menu import menu_fragments
+from .components.rule_run_form import rule_run_form_fragments
 from .components.rules_view import rule_list_rows, rules_detail_rows
 from .components.status import status_line
 from .components.system_view import system_rows
@@ -42,6 +42,7 @@ from .events import (
     JobProgressBatch,
     ProgressErrorsOutcome,
     ProgressInspectOutcome,
+    ProgressPageRequest,
     ProgressResetOutcome,
     ProgressRunsOutcome,
     RuleHistoryOutcome,
@@ -55,7 +56,13 @@ from .events import (
     RuleRunPreflightOutcome,
     RuleTestOutcome,
 )
-from .jobs import result_row
+from .jobs import (
+    JOB_STREAM_BATCH_ROWS,
+    JOB_STREAM_FLUSH_SECONDS,
+    JOB_STREAM_QUEUE_SIZE,
+    PROGRESS_RESULT_PAGE_SIZE,
+    result_row,
+)
 from .reducer import reduce, reduce_event
 from .render import workspace_header
 from .selectors import visible_messages
@@ -66,11 +73,13 @@ from .state import (
     MenuOverlay,
     MessageRef,
     PaletteOverlay,
+    RuleRunOverlay,
     UiMode,
     Workspace,
     initial_state,
 )
 from .system import system_info
+from .theme import build_style, color_enabled_from_environment
 
 
 class _JobResultBridge:
@@ -78,42 +87,74 @@ class _JobResultBridge:
         self.runtime = runtime
         self.effect = effect
         self.request = request
-        self._queue: Queue[JobProgressBatch] = Queue(maxsize=1)
+        self._queue: Queue[JobProgressBatch] = Queue(maxsize=JOB_STREAM_QUEUE_SIZE)
         self._rows = []
         self._progress: dict[str, object] = {}
+        self._lock = Lock()
+        self._publish_lock = Lock()
+        self._flush_timer: Timer | None = None
+        self._published_once = False
 
     def add(self, folder: str, message: object, progress: object) -> None:
-        self._rows.append(result_row(folder, message, self.request.rules))
-        self._progress[folder] = progress
-        if len(self._rows) >= 100:
-            self._publish()
+        row = result_row(folder, message, self.request.rules)
+        timer_to_start = None
+        timer_to_cancel = None
+        with self._lock:
+            self._rows.append(row)
+            self._progress[folder] = progress
+            publish = not self._published_once or len(self._rows) >= JOB_STREAM_BATCH_ROWS
+            if publish:
+                self._published_once = True
+                timer_to_cancel, self._flush_timer = self._flush_timer, None
+            elif self._flush_timer is None:
+                timer_to_start = Timer(JOB_STREAM_FLUSH_SECONDS, self._timed_flush)
+                timer_to_start.daemon = True
+                self._flush_timer = timer_to_start
+        if timer_to_cancel is not None:
+            timer_to_cancel.cancel()
+        if publish:
+            self._publish_pending()
+        elif timer_to_start is not None:
+            timer_to_start.start()
 
     def finish(self) -> None:
-        if self._rows:
-            self._publish()
+        with self._lock:
+            timer, self._flush_timer = self._flush_timer, None
+        if timer is not None:
+            timer.cancel()
+        self._publish_pending()
 
-    def _publish(self) -> None:
+    def _timed_flush(self) -> None:
+        self._publish_pending()
+
+    def _publish_pending(self) -> None:
         loop = self.runtime._event_loop
         if loop is None:
             raise RuntimeError("terminal event loop is unavailable")
-        batch = JobProgressBatch(
-            self.request.job_id or "",
-            tuple(self._rows),
-            tuple(self._progress.items()),
-        )
-        self._queue.put(batch)
-        self._rows.clear()
-        self._progress.clear()
-        loop.call_soon_threadsafe(self._drain)
+        with self._publish_lock:
+            with self._lock:
+                timer, self._flush_timer = self._flush_timer, None
+                rows = tuple(self._rows)
+                progress = tuple(self._progress.items())
+                self._rows.clear()
+                self._progress.clear()
+            if timer is not None:
+                timer.cancel()
+            if not rows:
+                return
+            batch = JobProgressBatch(self.request.job_id or "", rows, progress)
+            self._queue.put(batch)
+            loop.call_soon_threadsafe(self._drain)
 
     def _drain(self) -> None:
-        try:
-            batch = self._queue.get_nowait()
-        except Empty:
-            return
-        self.runtime._dispatch_effect_event(
-            EffectEvent("jobs.rule-run.progress", self.request, self.effect.token, result=batch)
-        )
+        while True:
+            try:
+                batch = self._queue.get_nowait()
+            except Empty:
+                return
+            self.runtime._dispatch_effect_event(
+                EffectEvent("jobs.rule-run.progress", self.request, self.effect.token, result=batch)
+            )
 
 
 class TerminalRuntime:
@@ -208,20 +249,7 @@ class TerminalRuntime:
         self.application = Application(
             layout=Layout(self._root, focused_element=self._header_window),
             key_bindings=self.key_bindings,
-            style=Style.from_dict(
-                {
-                    "header": "bold",
-                    "status": "",
-                    "muted": "dim",
-                    "panel.border.focused": "bold",
-                    "list.selected": "reverse",
-                    "list.dim": "dim",
-                    "footer": "",
-                    "warning": "bold",
-                    "error": "bold",
-                    "success": "bold",
-                }
-            ),
+            style=build_style(color=color_enabled_from_environment()),
             full_screen=True,
             mouse_support=False,
             enable_page_navigation_bindings=False,
@@ -291,7 +319,11 @@ class TerminalRuntime:
         )
 
     def _jobs_rows(self):
-        return jobs_rows(self.state, width=max(self._terminal_width(), 10))
+        return jobs_rows(
+            self.state,
+            width=max(self._terminal_width(), 10),
+            height=max(self._terminal_height(), 8),
+        )
 
     def _config_ledger_rows(self):
         return config_ledger_rows(self.state, width=max(self._terminal_width(), 10))
@@ -362,6 +394,12 @@ class TerminalRuntime:
                 return
             if spec.id == "editor.save":
                 self._dispatch_action("editor.submit", self._active_editor_text())
+                return
+            if spec.id in {"jobs.detail.down", "jobs.detail.up"}:
+                self._dispatch_action(
+                    spec.id,
+                    visible_result_capacity(self.state, max(self._terminal_height(), 8)),
+                )
                 return
             if spec.id in {
                 "mail.detail.page-up",
@@ -538,7 +576,7 @@ class TerminalRuntime:
             elif was_mode is UiMode.SEARCH:
                 self._query_buffer.text = ""
             self.application.layout.focus(self._normal_focus())
-        elif self.state.mode in {UiMode.HELP, UiMode.MENU, UiMode.CONFIRM}:
+        elif self.state.mode in {UiMode.HELP, UiMode.MENU, UiMode.CONFIRM, UiMode.FORM}:
             self.application.layout.focus(self._header_window)
         if self.state.quitting:
             self.application.exit()
@@ -1018,14 +1056,40 @@ class TerminalRuntime:
             if effect.kind == "jobs.progress.load":
                 runs = operation.list_runs(limit=1000)
                 return ProgressRunsOutcome(runs, str(operation.path))
-            if effect.kind == "jobs.progress.inspect":
-                run_id = str(effect.payload)
-                results = operation.results(run_id, limit=501)
-                return ProgressInspectOutcome(run_id, results[:500], limit_reached=len(results) > 500)
-            if effect.kind == "jobs.progress.errors":
-                run_id = str(effect.payload)
-                errors = operation.errors(run_id, limit=501)
-                return ProgressErrorsOutcome(run_id, errors[:500], limit_reached=len(errors) > 500)
+            if effect.kind in {"jobs.progress.inspect", "jobs.progress.errors"}:
+                request = effect.payload
+                if not isinstance(request, ProgressPageRequest):
+                    raise RuntimeError("saved progress page request is invalid")
+                is_error_page = effect.kind == "jobs.progress.errors"
+                if request.errors != is_error_page:
+                    raise RuntimeError("saved progress page kind does not match its effect")
+                if is_error_page:
+                    errors = operation.errors(
+                        request.run_id,
+                        limit=PROGRESS_RESULT_PAGE_SIZE,
+                        offset=request.offset,
+                    )
+                    total = operation.error_result_count(request.run_id)
+                    return ProgressErrorsOutcome(
+                        request.run_id,
+                        request.offset,
+                        PROGRESS_RESULT_PAGE_SIZE,
+                        total,
+                        errors,
+                    )
+                results = operation.results(
+                    request.run_id,
+                    limit=PROGRESS_RESULT_PAGE_SIZE,
+                    offset=request.offset,
+                )
+                total = operation.result_count(request.run_id)
+                return ProgressInspectOutcome(
+                    request.run_id,
+                    request.offset,
+                    PROGRESS_RESULT_PAGE_SIZE,
+                    total,
+                    results,
+                )
             if effect.kind == "jobs.progress.reset":
                 folder = str(effect.payload)
                 return ProgressResetOutcome(folder, operation.reset_folder(folder))
@@ -1148,15 +1212,40 @@ class TerminalRuntime:
             )
         if self.state.mode is UiMode.EDIT:
             overlay = self.state.overlay
+            if not isinstance(overlay, EditorOverlay):
+                return self._workspace_container(width)
+            prompt_height = 2 if overlay.field_label else 1
+            if overlay.multiline:
+                maximum = max(min(self._terminal_height() - prompt_height - 3, 20), 1)
+                minimum = min(4, maximum)
+                preferred = min(10, maximum)
+                self._editor_window.height = Dimension(
+                    min=minimum,
+                    preferred=preferred,
+                    max=maximum,
+                )
+            else:
+                self._editor_window.height = Dimension.exact(1)
+            self._secret_window.height = Dimension.exact(1)
             return HSplit(
                 [
-                    Window(FormattedTextControl(lambda: editor_prompt(overlay))),
-                    (
-                        self._secret_window
-                        if isinstance(overlay, EditorOverlay) and overlay.secret
-                        else self._editor_window
+                    Window(
+                        FormattedTextControl(lambda: editor_prompt(overlay)),
+                        height=Dimension.exact(prompt_height),
                     ),
+                    self._secret_window if overlay.secret else self._editor_window,
                 ]
+            )
+        if self.state.mode is UiMode.FORM and isinstance(self.state.overlay, RuleRunOverlay):
+            return Window(
+                FormattedTextControl(
+                    lambda: rule_run_form_fragments(
+                        self.state.overlay,
+                        width=max(width, 10),
+                        height=max(self._terminal_height() - 6, 3),
+                    )
+                ),
+                wrap_lines=False,
             )
         if self.state.mode is UiMode.MENU and isinstance(self.state.overlay, MenuOverlay):
             return Window(FormattedTextControl(lambda: menu_fragments(self.state.overlay)), wrap_lines=False)
@@ -1216,11 +1305,18 @@ class TerminalRuntime:
         if self.state.workspace is Workspace.MAIL:
             if width >= 100:
                 left = HSplit([self._folder_window, self._message_window])
-                return VSplit([left, self._detail_window], padding=1)
+                return VSplit(
+                    [left, self._detail_window],
+                    padding=1,
+                    padding_char="│",
+                    padding_style="class:panel.separator",
+                )
             if width >= 70:
                 return VSplit(
                     [self._folder_window, self._message_window, self._detail_window],
                     padding=1,
+                    padding_char="│",
+                    padding_style="class:panel.separator",
                 )
             if self.state.mail_panel is MailPanel.FOLDERS:
                 return self._folder_window
@@ -1231,7 +1327,12 @@ class TerminalRuntime:
             if self.state.rules_view != "list":
                 return self._rules_detail_window
             if width >= 100:
-                return VSplit([self._rules_list_window, self._rules_detail_window], padding=1)
+                return VSplit(
+                    [self._rules_list_window, self._rules_detail_window],
+                    padding=1,
+                    padding_char="│",
+                    padding_style="class:panel.separator",
+                )
             return HSplit([self._rules_list_window, self._rules_detail_window])
         if self.state.workspace is Workspace.JOBS:
             return self._jobs_window

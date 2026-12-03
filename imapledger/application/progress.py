@@ -24,11 +24,29 @@ class ProgressOperation:
     def latest_run_with_errors(self, folder: str) -> ProgressRun | None:
         return next((run for run in self.list_runs(folder=folder, limit=1000) if run.error_count), None)
 
-    def errors(self, run_id: str, *, limit: int | None = None) -> tuple[MessageResult, ...]:
-        return self._store.errors(run_id, limit=limit)
+    def errors(
+        self,
+        run_id: str,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> tuple[MessageResult, ...]:
+        return self._store.errors(run_id, limit=limit, offset=offset)
 
-    def results(self, run_id: str, *, limit: int | None = None) -> tuple[MessageResult, ...]:
-        return self._store.results(run_id, limit=limit)
+    def results(
+        self,
+        run_id: str,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> tuple[MessageResult, ...]:
+        return self._store.results(run_id, limit=limit, offset=offset)
+
+    def result_count(self, run_id: str) -> int:
+        return self._store.result_count(run_id)
+
+    def error_result_count(self, run_id: str) -> int:
+        return self._store.error_result_count(run_id)
 
     def reset_folder(self, folder: str) -> int:
         return self._store.reset_folder(self._account_key, folder)

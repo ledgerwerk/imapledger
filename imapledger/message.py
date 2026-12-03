@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from email import policy
 from email.header import decode_header, make_header
@@ -194,16 +195,70 @@ def _first_address(values: tuple[str, ...]) -> str:
 
 
 class _VisibleTextParser(HTMLParser):
+    _IGNORED_TAGS = frozenset({"head", "noscript", "script", "style", "template"})
+    _BLOCK_TAGS = frozenset(
+        {
+            "article",
+            "aside",
+            "blockquote",
+            "div",
+            "footer",
+            "h1",
+            "h2",
+            "h3",
+            "h4",
+            "h5",
+            "h6",
+            "header",
+            "hr",
+            "main",
+            "ol",
+            "p",
+            "pre",
+            "section",
+            "table",
+            "ul",
+        }
+    )
+
     def __init__(self) -> None:
-        super().__init__()
+        super().__init__(convert_charrefs=True)
         self._ignored_depth = 0
-        self._parts: list[str] = []
+        self._pre_depth = 0
+        self._parts: list[tuple[str, bool]] = []
+        self._table_row_cells: list[int] = []
         self._links: list[str] = []
         self._remote_images: list[RemoteImageRef] = []
 
+    def _append(self, text: str) -> None:
+        if not text:
+            return
+        preserve_whitespace = self._pre_depth > 0
+        self._parts.append((text, preserve_whitespace))
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag in {"script", "style"}:
-            self._ignored_depth += 1
+        if self._ignored_depth:
+            if tag in self._IGNORED_TAGS:
+                self._ignored_depth += 1
+            return
+        if tag in self._IGNORED_TAGS:
+            self._ignored_depth = 1
+            return
+        if tag in self._BLOCK_TAGS:
+            self._append("\n\n")
+        if tag == "br":
+            self._append("\n")
+        elif tag == "li":
+            self._append("\n• ")
+        elif tag == "tr":
+            self._append("\n")
+            self._table_row_cells.append(0)
+        elif tag in {"td", "th"} and self._table_row_cells:
+            if self._table_row_cells[-1]:
+                self._append(" | ")
+            self._table_row_cells[-1] += 1
+        if tag == "pre":
+            self._pre_depth += 1
         if tag == "img" and len(self._remote_images) < 50:
             attr_map = dict(attrs)
             src = attr_map.get("src")
@@ -225,17 +280,25 @@ class _VisibleTextParser(HTMLParser):
                     self._links.append(hostname)
 
     def handle_endtag(self, tag: str) -> None:
-        if tag in {"script", "style"} and self._ignored_depth:
-            self._ignored_depth -= 1
+        if self._ignored_depth:
+            if tag in self._IGNORED_TAGS:
+                self._ignored_depth -= 1
+            return
+        if tag == "pre" and self._pre_depth:
+            self._pre_depth -= 1
+        if tag == "tr" and self._table_row_cells:
+            self._table_row_cells.pop()
+        if tag in self._BLOCK_TAGS:
+            self._append("\n\n")
 
     def handle_data(self, data: str) -> None:
         if not self._ignored_depth:
-            self._parts.append(data)
+            self._append(data)
 
     def visible_text(self, html: str) -> str:
         self.feed(html)
         self.close()
-        return " ".join(" ".join(self._parts).split())
+        return _normalize_visible_text(self._parts)
 
     @property
     def link_domains(self) -> tuple[str, ...]:
@@ -244,6 +307,26 @@ class _VisibleTextParser(HTMLParser):
     @property
     def remote_images(self) -> tuple[RemoteImageRef, ...]:
         return tuple(self._remote_images)
+
+
+def _normalize_visible_text(parts: list[tuple[str, bool]]) -> str:
+    normalized: list[str] = []
+    for value, preserve_whitespace in parts:
+        value = value.replace("\r\n", "\n").replace("\r", "\n")
+        if preserve_whitespace:
+            normalized.append(value)
+        else:
+            value = re.sub(r"[^\S\n]+", " ", value)
+            normalized.append(value)
+    text = "".join(normalized)
+    text = "\n".join(line.rstrip() for line in text.split("\n"))
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    lines = text.split("\n")
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return "\n".join(lines)
 
 
 def _url_hostname(value: str) -> str | None:
@@ -324,8 +407,13 @@ def _extract_body(
                     remote_images.append(RemoteImageRef(len(remote_images) + 1, remote.url, remote.host, remote.alt))
 
     body_source = "plain" if plain_candidates else "html" if html_candidates else "none"
-    body = "\n\n".join(plain_candidates or html_candidates)
-    body = "\n".join(line.rstrip() for line in body.splitlines()).strip()
+    if plain_candidates:
+        body = "\n\n".join(plain_candidates)
+        body = "\n".join(line.rstrip() for line in body.splitlines()).strip()
+    else:
+        body = "\n\n".join(html_candidates)
+    if len(body) > max_body_chars:
+        body = body[: max_body_chars + 1]
     return (
         body,
         tuple(dict.fromkeys(link_domains))[:20],

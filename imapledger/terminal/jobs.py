@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from threading import Event
 from typing import TYPE_CHECKING, Literal
@@ -12,6 +12,16 @@ if TYPE_CHECKING:
 
 
 JobStatus = Literal["running", "stop-requested", "completed", "stopped", "failed"]
+
+
+JOB_STREAM_BATCH_ROWS = 20
+JOB_STREAM_FLUSH_SECONDS = 0.15
+JOB_STREAM_QUEUE_SIZE = 4
+
+JOB_LIVE_VISIBLE_ROWS = 20
+PROGRESS_RESULT_PAGE_SIZE = 100
+
+LIVE_RESULT_RETENTION = 5000
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,6 +48,7 @@ class JobState:
     updated_at: str = ""
     progress: tuple[tuple[str, object], ...] = ()
     row_batches: tuple[tuple[JobResultRow, ...], ...] = ()
+    row_count_dropped: int = 0
     live_error_count: int = 0
     error_title: str | None = None
     error_detail: str | None = None
@@ -50,6 +61,32 @@ class JobState:
     @property
     def row_count(self) -> int:
         return sum(len(batch) for batch in self.row_batches)
+
+    @property
+    def row_count_total(self) -> int:
+        return self.row_count + self.row_count_dropped
+
+    @property
+    def retained_error_count(self) -> int:
+        return sum(bool(row.error_code) for batch in self.row_batches for row in batch)
+
+    def append_rows(self, rows: tuple[JobResultRow, ...]) -> JobState:
+        dropped = max(self.row_count + len(rows) - LIVE_RESULT_RETENTION, 0)
+        batches = (*self.row_batches, rows)
+        remaining = dropped
+        while remaining:
+            first = batches[0]
+            if remaining >= len(first):
+                remaining -= len(first)
+                batches = batches[1:]
+            else:
+                batches = (first[remaining:], *batches[1:])
+                remaining = 0
+        return replace(
+            self,
+            row_batches=batches,
+            row_count_dropped=self.row_count_dropped + dropped,
+        )
 
     def rows_slice(self, start: int, count: int) -> tuple[JobResultRow, ...]:
         selected = []

@@ -8,7 +8,8 @@ from ..state import MailPanel, WorkbenchState
 
 
 def folder_rows(state: WorkbenchState, *, width: int, focused: bool) -> StyleAndTextTuples:
-    fragments: StyleAndTextTuples = [("class:header", " FOLDERS\n")]
+    title_style = "class:panel.title.focused" if focused else "class:panel.title"
+    fragments: StyleAndTextTuples = [(title_style, " FOLDERS\n")]
     if not state.folders:
         fragments.append(("class:muted", "   No folders loaded.\n"))
         return fragments
@@ -27,8 +28,12 @@ def folder_rows(state: WorkbenchState, *, width: int, focused: bool) -> StyleAnd
 
 def message_rows(state: WorkbenchState, *, width: int, focused: bool) -> StyleAndTextTuples:
     filter_text = f" · /{terminal_line(state.message_filter)}" if state.message_filter else ""
+    title_style = "class:panel.title.focused" if focused else "class:panel.title"
     fragments: StyleAndTextTuples = [
-        ("class:header", f" MESSAGES · {terminal_line(state.selected_folder or 'none')}{filter_text}\n")
+        (
+            title_style,
+            f" MESSAGES · {terminal_line(state.selected_folder or 'none')}{filter_text}\n",
+        )
     ]
     rows = visible_messages(state)
     if not rows:
@@ -38,10 +43,13 @@ def message_rows(state: WorkbenchState, *, width: int, focused: bool) -> StyleAn
     for index, summary in enumerate(rows):
         selected = index == state.message_index
         style = "class:list.selected" if selected and focused else ""
+        style = "class:list.selected" if selected and focused else ""
         sender = terminal_line(summary.sender)
         subject = terminal_line(summary.subject)
         date = terminal_line(summary.date)
         read = "Read" if b"\\Seen" in summary.flags or "\\Seen" in summary.flags else "Unread"
+        status_style = "class:list.read" if read == "Read" else "class:list.unread"
+        style = f"{style} {status_style}".strip()
         size = "?" if summary.size_bytes is None else f"{summary.size_bytes}b"
         if width >= 50:
             sender_width = max(8, width // 5)

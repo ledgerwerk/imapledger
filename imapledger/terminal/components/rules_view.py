@@ -11,7 +11,10 @@ from ..state import WorkbenchState
 def rule_list_rows(state: WorkbenchState, *, width: int, focused: bool) -> StyleAndTextTuples:
     rules = state.routing_rules
     fragments: StyleAndTextTuples = [
-        ("class:header", f" RULES · {len(rules.rules)} rules · {sum(rule.enabled for rule in rules.rules)} enabled\n")
+        (
+            "class:panel.title.focused" if focused else "class:panel.title",
+            f" RULES · {len(rules.rules)} rules · {sum(rule.enabled for rule in rules.rules)} enabled\n",
+        )
     ]
     if not rules.rules:
         if state.rules_error:

@@ -35,7 +35,7 @@ Content-Type: text/html; charset=utf-8\r
 
     message = parse_message(8, raw, max_body_chars=100)
 
-    assert message.body == "Hello friend Welcome!"
+    assert message.body == "Hello friend\n\nWelcome!"
 
 
 def test_plain_text_is_preferred_over_html() -> None:
@@ -59,6 +59,13 @@ Content-Type: text/html; charset=utf-8\r
     assert message.body == "Plain version"
 
 
+def test_plain_text_literal_markup_is_preserved() -> None:
+    raw = b"Content-Type: text/plain; charset=utf-8\r\n\r\n<div>example</div>"
+    message = parse_message(32, raw, max_body_chars=100)
+
+    assert message.body == "<div>example</div>"
+
+
 def test_html_script_and_style_are_ignored() -> None:
     raw = b"""Content-Type: text/html; charset=utf-8\r
 \r
@@ -66,8 +73,52 @@ def test_html_script_and_style_are_ignored() -> None:
 
     message = parse_message(10, raw, max_body_chars=100)
 
-    assert message.body == "Visible Still visible"
+    assert message.body == "Visible\n\nStill visible"
+
     assert "secret" not in message.body
+
+
+def test_html_ignores_nonvisible_sections_and_their_metadata() -> None:
+    html = (
+        "<head><title>hidden head</title><a href='https://head.example/path'>head</a></head>"
+        "<body><p>Visible</p><template><a href='https://template.example/path'>hidden template</a>"
+        "<img src='https://hidden.example/pixel'></template>"
+        "<noscript>hidden fallback</noscript><p>After</p></body>"
+    )
+    raw = f"Content-Type: text/html; charset=utf-8\r\n\r\n{html}".encode()
+    message = parse_message(35, raw, max_body_chars=200)
+
+    assert message.body == "Visible\n\nAfter"
+    assert message.link_domains == ()
+    assert message.remote_image_count == 0
+
+
+def test_malformed_html_still_produces_readable_text() -> None:
+    raw = b"Content-Type: text/html; charset=utf-8\r\n\r\n<p>Open <b>format</p><div>second<br>line"
+    message = parse_message(36, raw, max_body_chars=100)
+
+    assert message.body == "Open format\n\nsecond\nline"
+
+
+def test_html_keeps_paragraph_break_list_and_table_structure() -> None:
+    html = (
+        "<h1>Invoice &amp; receipt</h1>"
+        "<p>First<br>line</p><p>Second</p>"
+        "<ul><li>alpha</li><li>beta</li></ul>"
+        "<table><tr><th>Qty</th><th>Item</th></tr>"
+        "<tr><td>2</td><td>pens</td></tr></table>"
+    )
+    raw = f"Content-Type: text/html; charset=utf-8\r\n\r\n{html}".encode()
+    message = parse_message(33, raw, max_body_chars=500)
+
+    assert message.body == ("Invoice & receipt\n\nFirst\nline\n\nSecond\n\n• alpha\n• beta\n\nQty | Item\n2 | pens")
+
+
+def test_html_pre_preserves_indentation_and_internal_whitespace() -> None:
+    raw = b"Content-Type: text/html; charset=utf-8\r\n\r\n<pre>one\n  two\tthree  \n</pre>"
+    message = parse_message(34, raw, max_body_chars=100)
+
+    assert message.body == "one\n  two\tthree"
 
 
 def test_html_attachment_text_is_not_included() -> None:
@@ -89,11 +140,13 @@ Content-Disposition: attachment; filename=secret.html\r
 
 
 def test_html_body_remains_bounded() -> None:
-    raw = b"Content-Type: text/html; charset=utf-8\r\n\r\n<p>123456789012345</p>"
+    raw = b"Content-Type: text/html; charset=utf-8\r\n\r\n<p>" + b"x" * 100_000 + b"</p>"
 
     message = parse_message(12, raw, max_body_chars=8)
 
-    assert message.body == "12345678"
+    assert message.body == "xxxxxxxx"
+
+    assert message.body_truncated
 
 
 def test_message_retains_normalized_header_facts_and_repeated_authentication_results() -> None:
@@ -147,6 +200,9 @@ Content-Type: text/html; charset=utf-8\r
 
     assert message.link_domains == ("one.example", "two.example")
     assert "token" not in repr(message.link_domains)
+
+    assert "https://one.example" not in message.body
+    assert "token=secret" not in message.body
 
 
 def test_malformed_and_idn_headers_are_parsed_without_losing_unicode_name() -> None:

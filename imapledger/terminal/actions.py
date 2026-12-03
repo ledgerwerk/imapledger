@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 
-from .jobs import JobState, selected_job_item
+from .jobs import PROGRESS_RESULT_PAGE_SIZE, JobState, selected_job_item
+from .rule_run_form import RULE_RUN_FIELDS, RuleRunOverlay
 from .state import ConfirmOverlay, MailPanel, UiMode, WorkbenchState, Workspace
 
 
@@ -57,6 +58,51 @@ ACTION_SPECS = (
         "Jobs",
         Workspace.JOBS,
         priority=1,
+        views=frozenset({"detail", "errors"}),
+    ),
+    ActionSpec(
+        "jobs.page.next",
+        ("pagedown", "]"),
+        "Next saved result page",
+        "Jobs",
+        Workspace.JOBS,
+        priority=2,
+        views=frozenset({"detail", "errors"}),
+    ),
+    ActionSpec(
+        "jobs.page.previous",
+        ("pageup", "["),
+        "Previous saved result page",
+        "Jobs",
+        Workspace.JOBS,
+        priority=2,
+        views=frozenset({"detail", "errors"}),
+    ),
+    ActionSpec(
+        "jobs.page.first",
+        ("g",),
+        "First saved result page",
+        "Jobs",
+        Workspace.JOBS,
+        priority=2,
+        views=frozenset({"detail", "errors"}),
+    ),
+    ActionSpec(
+        "jobs.page.last",
+        ("G",),
+        "Last saved result page",
+        "Jobs",
+        Workspace.JOBS,
+        priority=3,
+        views=frozenset({"detail", "errors"}),
+    ),
+    ActionSpec(
+        "jobs.follow",
+        ("G",),
+        "Follow live output",
+        "Jobs",
+        Workspace.JOBS,
+        priority=2,
         views=frozenset({"detail", "errors"}),
     ),
     ActionSpec(
@@ -684,6 +730,102 @@ ACTION_SPECS = (
         priority=12,
         panels=frozenset({MailPanel.MESSAGES, MailPanel.DETAIL}),
     ),
+    ActionSpec(
+        "rule-run-form.next-field",
+        ("j", "down"),
+        "Next field",
+        "Rule run",
+        modes=frozenset({UiMode.FORM}),
+        priority=1,
+    ),
+    ActionSpec(
+        "rule-run-form.previous-field",
+        ("k", "up"),
+        "Previous field",
+        "Rule run",
+        modes=frozenset({UiMode.FORM}),
+        priority=1,
+    ),
+    ActionSpec(
+        "rule-run-form.previous-value",
+        ("h", "left"),
+        "Previous value",
+        "Rule run",
+        modes=frozenset({UiMode.FORM}),
+        priority=1,
+    ),
+    ActionSpec(
+        "rule-run-form.next-value",
+        ("l", "right"),
+        "Next value",
+        "Rule run",
+        modes=frozenset({UiMode.FORM}),
+        priority=1,
+    ),
+    ActionSpec(
+        "rule-run-form.toggle",
+        ("space",),
+        "Toggle or select",
+        "Rule run",
+        modes=frozenset({UiMode.FORM}),
+        priority=1,
+    ),
+    ActionSpec(
+        "rule-run-form.open-folders",
+        ("enter",),
+        "Open source folders",
+        "Rule run",
+        modes=frozenset({UiMode.FORM}),
+        priority=1,
+    ),
+    ActionSpec(
+        "rule-run-form.accept-folders",
+        ("enter",),
+        "Accept source folders",
+        "Rule run",
+        modes=frozenset({UiMode.FORM}),
+        priority=1,
+    ),
+    ActionSpec(
+        "rule-run-form.submit",
+        ("enter",),
+        "Start rule run",
+        "Rule run",
+        modes=frozenset({UiMode.FORM}),
+        priority=1,
+    ),
+    ActionSpec(
+        "rule-run-form.cancel",
+        ("escape",),
+        "Cancel rule run",
+        "Rule run",
+        modes=frozenset({UiMode.FORM}),
+        priority=1,
+    ),
+    ActionSpec(
+        "rule-run-form.close-folders",
+        ("escape",),
+        "Close source folders",
+        "Rule run",
+        modes=frozenset({UiMode.FORM}),
+        priority=1,
+    ),
+    ActionSpec(
+        "rule-run-form.first",
+        ("home",),
+        "First field or folder",
+        "Rule run",
+        modes=frozenset({UiMode.FORM}),
+        priority=1,
+    ),
+    ActionSpec(
+        "rule-run-form.last",
+        ("end",),
+        "Last field or folder",
+        "Rule run",
+        modes=frozenset({UiMode.FORM}),
+        priority=1,
+    ),
     ActionSpec("overlay.next", ("j", "down"), "Next choice", "Overlay", modes=frozenset({UiMode.MENU})),
     ActionSpec("overlay.previous", ("k", "up"), "Previous choice", "Overlay", modes=frozenset({UiMode.MENU})),
     ActionSpec("overlay.select", ("enter",), "Select choice", "Overlay", modes=frozenset({UiMode.MENU})),
@@ -761,6 +903,20 @@ _SESSION_ACTIONS = frozenset(
 
 
 def action_for_key(key: str, state: WorkbenchState) -> ActionSpec | None:
+    if state.mode is UiMode.FORM and isinstance(state.overlay, RuleRunOverlay):
+        draft = state.overlay.draft
+        if key == "escape":
+            action_id = "rule-run-form.close-folders" if draft.folder_picker_open else "rule-run-form.cancel"
+            return _ACTION_BY_ID[action_id]
+        if key == "enter":
+            if draft.folder_picker_open:
+                return _ACTION_BY_ID["rule-run-form.accept-folders"]
+            if draft.field_index == 0:
+                return _ACTION_BY_ID["rule-run-form.open-folders"]
+            if draft.field_index == len(RULE_RUN_FIELDS) - 1:
+                return _ACTION_BY_ID["rule-run-form.submit"]
+            action_id = "rule-run-form.toggle" if draft.field_index in {1, 5} else "rule-run-form.next-value"
+            return _ACTION_BY_ID[action_id]
     if state.mode is UiMode.HELP:
         return _ACTION_BY_ID["global.close"] if key in {"escape", "q", "h", "?"} else None
     if state.mode is UiMode.EDIT:
@@ -799,6 +955,14 @@ def action_for_key(key: str, state: WorkbenchState) -> ActionSpec | None:
         if key == "escape":
             return _ACTION_BY_ID["global.close"]
         return next((spec for spec in ACTION_SPECS if key in spec.keys and UiMode.SEARCH in spec.modes), None)
+    if (
+        state.workspace is Workspace.JOBS
+        and state.mode is UiMode.NORMAL
+        and key == "G"
+        and state.jobs_view in {"detail", "errors"}
+        and state.selected_progress_run_id is not None
+    ):
+        return _ACTION_BY_ID["jobs.page.last"]
     candidates = (
         spec
         for spec in ACTION_SPECS
@@ -834,6 +998,10 @@ def action_availability(spec: ActionSpec, state: WorkbenchState) -> ActionResolu
         "mail.preview-rules",
     }:
         return ActionResolution(spec, False, "A session operation is still running.")
+    if spec.id == "rule-run-form.submit":
+        overlay = state.overlay
+        if not isinstance(overlay, RuleRunOverlay) or not overlay.draft.folders:
+            return ActionResolution(spec, False, "Select at least one source folder before starting the run.")
     if not _job_action_available(spec, state):
         reason = "Selected job is not running." if spec.id == "jobs.stop" else "Action is unavailable in this state."
         return ActionResolution(spec, False, reason)
@@ -894,12 +1062,28 @@ def _selected_jobs_item(state: WorkbenchState) -> object | None:
 def _job_action_available(spec: ActionSpec, state: WorkbenchState) -> bool:
     if state.workspace is not Workspace.JOBS or spec.id not in {
         "jobs.stop",
+        "jobs.follow",
         "jobs.errors",
         "jobs.retry",
         "jobs.reset",
+        "jobs.page.next",
+        "jobs.page.previous",
+        "jobs.page.first",
+        "jobs.page.last",
     }:
         return True
+    if spec.id.startswith("jobs.page."):
+        if state.selected_progress_run_id is None:
+            return False
+        offset = state.progress_errors_offset if state.jobs_view == "errors" else state.progress_results_offset
+        total = state.progress_errors_total if state.jobs_view == "errors" else state.progress_results_total
+        last_offset = max(((total - 1) // PROGRESS_RESULT_PAGE_SIZE) * PROGRESS_RESULT_PAGE_SIZE, 0)
+        if spec.id in {"jobs.page.first", "jobs.page.previous"}:
+            return offset > 0
+        return offset < last_offset
     item = _selected_jobs_item(state)
+    if spec.id == "jobs.follow":
+        return isinstance(item, JobState)
     if spec.id == "jobs.stop":
         return isinstance(item, JobState) and item.status == "running"
     if spec.id == "jobs.errors":
@@ -917,6 +1101,23 @@ def _job_action_available(spec: ActionSpec, state: WorkbenchState) -> bool:
 
 
 def visible_actions(state: WorkbenchState) -> tuple[ActionSpec, ...]:
+    if state.mode is UiMode.FORM:
+        return tuple(
+            sorted(
+                (
+                    spec
+                    for spec in ACTION_SPECS
+                    if UiMode.FORM in spec.modes
+                    and any(
+                        (resolution := resolve_key(key, state)) is not None
+                        and resolution.spec is spec
+                        and resolution.enabled
+                        for key in spec.keys
+                    )
+                ),
+                key=lambda spec: spec.priority,
+            )
+        )
     return tuple(
         sorted(
             (

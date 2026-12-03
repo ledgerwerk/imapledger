@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import replace
 from pathlib import Path
 
 from prompt_toolkit.input import create_pipe_input
@@ -7,8 +8,11 @@ from prompt_toolkit.output import DummyOutput
 
 from imapledger.application.session import AppSession, SessionState
 from imapledger.config import AuthSource, ImapAuthSettings, ImapSettings, Settings, write_settings
+from imapledger.mailbox import FolderInfo
+from imapledger.terminal.actions import action_for_key, resolve_key
 from imapledger.terminal.app import TerminalRuntime
-from imapledger.terminal.state import MailPanel, UiMode, Workspace
+from imapledger.terminal.reducer import reduce
+from imapledger.terminal.state import EditorOverlay, MailPanel, UiMode, WorkbenchState, Workspace
 from imapledger.terminal.system import ConnectRequest
 
 
@@ -191,3 +195,97 @@ def test_cancelling_connect_clears_secret_buffer(tmp_path: Path) -> None:
 
     runtime = asyncio.run(scenario())
     assert runtime.state.quitting
+
+
+def test_rule_run_form_keys_toggle_folders_and_cycle_fields_without_mouse() -> None:
+    state = WorkbenchState(
+        folders=(
+            FolderInfo("INBOX", ".", frozenset(), None, None),
+            FolderInfo("Archive", ".", frozenset(), None, None),
+        )
+    )
+    opened = reduce(state, "mail.rule-run")
+    assert opened.state.mode is UiMode.FORM
+    assert opened.state.overlay.draft.folders == ("INBOX",)
+
+    archive_opened = reduce(replace(state, folder_index=1), "mail.rule-run")
+    assert archive_opened.state.overlay.draft.folders == ("Archive",)
+    assert archive_opened.state.overlay.draft.folder_index == 1
+
+    open_picker_action = action_for_key("enter", opened.state)
+    assert open_picker_action.id == "rule-run-form.open-folders"
+    picker = reduce(opened.state, open_picker_action.id)
+    assert picker.state.overlay.draft.folder_picker_open
+    assert action_for_key("j", picker.state).id == "rule-run-form.next-field"
+    picker = reduce(picker.state, action_for_key("j", picker.state).id)
+    picker = reduce(picker.state, action_for_key("space", picker.state).id)
+    assert picker.state.overlay.draft.folders == ("INBOX", "Archive")
+    assert action_for_key("escape", picker.state).id == "rule-run-form.close-folders"
+    form = reduce(picker.state, action_for_key("escape", picker.state).id)
+
+    form = reduce(form.state, action_for_key("j", form.state).id)
+    assert form.state.overlay.draft.field_index == 1
+    form = reduce(form.state, action_for_key("space", form.state).id)
+    assert form.state.overlay.draft.apply
+    form = reduce(form.state, action_for_key("j", form.state).id)
+    form = reduce(form.state, action_for_key("l", form.state).id)
+    assert form.state.overlay.draft.limit == 50
+
+    empty_overlay = replace(
+        form.state.overlay,
+        draft=replace(form.state.overlay.draft, folders=(), field_index=6),
+    )
+    empty_form = replace(form.state, overlay=empty_overlay)
+    submit = resolve_key("enter", empty_form)
+    assert submit.spec.id == "rule-run-form.submit"
+    assert not submit.enabled
+
+    cancel_action = action_for_key("escape", form.state)
+    assert cancel_action.id == "rule-run-form.cancel"
+    cancelled = reduce(form.state, cancel_action.id)
+    assert cancelled.state.mode is UiMode.NORMAL
+    assert cancelled.state.overlay is None
+
+
+def test_editor_container_constrains_prompt_and_places_multiline_buffer_below_title(
+    tmp_path: Path,
+) -> None:
+    session = AppSession(tmp_path / "missing-config.toml")
+    session.load_local()
+    runtime = TerminalRuntime(session, output=DummyOutput())
+    try:
+        runtime.state = replace(
+            runtime.state,
+            mode=UiMode.EDIT,
+            overlay=EditorOverlay("test", "Edit body", multiline=True),
+        )
+        container = runtime._body_container()
+        assert isinstance(container, HSplit)
+        prompt, buffer = container.children
+        assert prompt.height.min == prompt.height.preferred == prompt.height.max == 1
+        assert buffer is runtime._editor_window
+        assert buffer.height.min == 4
+        assert buffer.height.preferred == 10
+        assert buffer.height.max == min(runtime._terminal_height() - 4, 20)
+
+        runtime.state = replace(
+            runtime.state,
+            overlay=EditorOverlay("test", "Edit body", multiline=True, field_label="Scope"),
+        )
+        labeled = runtime._body_container()
+        prompt, buffer = labeled.children
+        assert prompt.height.min == prompt.height.preferred == prompt.height.max == 2
+        assert buffer is runtime._editor_window
+        assert buffer.height.max == min(runtime._terminal_height() - 5, 20)
+
+        runtime.state = replace(
+            runtime.state,
+            overlay=EditorOverlay("test", "Search", multiline=False),
+        )
+        single_line = runtime._body_container()
+        prompt, buffer = single_line.children
+        assert prompt.height.min == prompt.height.preferred == prompt.height.max == 1
+        assert buffer is runtime._editor_window
+        assert buffer.height.min == buffer.height.preferred == buffer.height.max == 1
+    finally:
+        runtime.close()

@@ -1,0 +1,76 @@
+from __future__ import annotations
+
+from ..rule_run_form import RuleRunOverlay
+from ..sanitize import terminal_line, truncate_display_width
+
+
+def rule_run_form_fragments(
+    overlay: RuleRunOverlay,
+    *,
+    width: int = 80,
+    height: int = 18,
+) -> list[tuple[str, str]]:
+    draft = overlay.draft
+    if draft.folder_picker_open:
+        fragments: list[tuple[str, str]] = [("class:header", " RULE RUN · SOURCE FOLDERS\n\n")]
+        if overlay.available_folders:
+            visible_rows = max(height - 6, 1)
+            cursor_index = draft.folder_index % len(overlay.available_folders)
+            first_index = max(
+                0,
+                min(
+                    cursor_index - visible_rows // 2,
+                    len(overlay.available_folders) - visible_rows,
+                ),
+            )
+            last_index = min(first_index + visible_rows, len(overlay.available_folders))
+            if first_index:
+                fragments.append(("class:muted", f" ... {first_index} folders above\n"))
+            for index in range(first_index, last_index):
+                folder = overlay.available_folders[index]
+                selected = folder in draft.folders
+                marker = "x" if selected else " "
+                cursor = ">" if index == cursor_index else " "
+                style = "class:focus" if index == cursor_index else ""
+                text = f" {cursor} [{marker}] {terminal_line(folder)}"
+                fragments.append((style, truncate_display_width(text, width) + "\n"))
+            if last_index < len(overlay.available_folders):
+                remaining = len(overlay.available_folders) - last_index
+                fragments.append(("class:muted", f" ... {remaining} folders below\n"))
+        else:
+            fragments.append(("class:muted", " No selectable source folders are available.\n"))
+        fragments.append(("class:muted", "\n j/k move   Space toggle   Enter accept   Esc back\n"))
+        return fragments
+
+    selected_folders = ", ".join(terminal_line(folder) for folder in draft.folders) or "none selected"
+    limit = "Unlimited" if draft.limit is None else str(draft.limit)
+    sort = "Oldest first" if draft.sort == "oldest" else "Newest first"
+    scope = terminal_line(draft.rule_scope or "All enabled rules")
+    progress = {
+        "resume": "Resume existing progress",
+        "new-run": "New run",
+        "retry-errors": "Retry errors",
+    }[draft.progress_mode]
+    fields = (
+        ("Source folders", f"{len(draft.folders)} selected · {selected_folders}"),
+        ("Mode", "Apply" if draft.apply else "Preview"),
+        ("Limit", limit),
+        ("Sort", sort),
+        ("Rule scope", scope),
+        ("Progress", progress),
+        ("Start run", "Start run" if draft.folders else "Disabled · select source folders"),
+    )
+    fragments = [("class:header", " RULE RUN\n\n")]
+    for index, (label, value) in enumerate(fields):
+        active = index == draft.field_index
+        style = "class:focus" if active else ""
+        if index == len(fields) - 1 and not draft.folders:
+            style = "class:muted"
+        row = f" {'>' if active else ' '} {label:<18} {value}\n"
+        fragments.append((style, truncate_display_width(row, width)))
+    retry_note = (
+        "Resume / New run / Retry errors" if draft.apply else "Resume / New run · Retry errors disabled in Preview"
+    )
+    fragments.append(("class:muted", f"\n Progress choices: {retry_note}\n"))
+    fragments.append(("class:muted", " j/k field   h/l change   Enter select/start   Space toggle   Esc cancel\n"))
+    return fragments

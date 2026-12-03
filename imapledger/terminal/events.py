@@ -212,17 +212,44 @@ class ProgressRunsOutcome:
 
 
 @dataclass(frozen=True, slots=True)
+class ProgressPageRequest:
+    run_id: str
+    offset: int
+    errors: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class ProgressInspectOutcome:
     run_id: str
+    offset: int
+    limit: int
+    total: int
     results: tuple[object, ...]
-    limit_reached: bool = False
+
+    @property
+    def has_previous(self) -> bool:
+        return self.offset > 0
+
+    @property
+    def has_next(self) -> bool:
+        return self.offset + len(self.results) < self.total
 
 
 @dataclass(frozen=True, slots=True)
 class ProgressErrorsOutcome:
     run_id: str
+    offset: int
+    limit: int
+    total: int
     errors: tuple[object, ...]
-    limit_reached: bool = False
+
+    @property
+    def has_previous(self) -> bool:
+        return self.offset > 0
+
+    @property
+    def has_next(self) -> bool:
+        return self.offset + len(self.errors) < self.total
 
 
 @dataclass(frozen=True, slots=True)

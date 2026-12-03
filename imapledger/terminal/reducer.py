@@ -30,6 +30,7 @@ from .events import (
     JobProgressBatch,
     ProgressErrorsOutcome,
     ProgressInspectOutcome,
+    ProgressPageRequest,
     ProgressResetOutcome,
     ProgressRunsOutcome,
     RuleHistoryOutcome,
@@ -49,9 +50,17 @@ from .events import (
     RuleTestOutcome,
     RuleTestRequest,
 )
-from .jobs import JobState, job_items, selected_job_item, timestamp_now
+from .jobs import (
+    JOB_LIVE_VISIBLE_ROWS,
+    PROGRESS_RESULT_PAGE_SIZE,
+    JobState,
+    job_items,
+    selected_job_item,
+    timestamp_now,
+)
 from .rule_editor import matcher_editor_text, parse_matcher_editor, parse_rule_editor, rule_editor_text
-from .rule_run_editor import parse_rule_run_editor, rule_run_editor_text
+from .rule_run_editor import parse_rule_run_editor
+from .rule_run_form import RULE_RUN_FIELDS, RuleRunDraft, RuleRunOverlay
 from .selectors import apply_unavailable_reason, visible_messages
 from .state import (
     ConfirmOverlay,
@@ -186,6 +195,8 @@ def reduce(state: WorkbenchState, action_id: str, value: object = None) -> Trans
         "mail.preview-rules",
     }:
         return Transition(replace(state, status="A session operation is still running."))
+    if action_id.startswith("rule-run-form."):
+        return _reduce_rule_run_form(state, action_id)
     if action_id == "workspace.config-ledger":
         next_state = replace(
             state,
@@ -257,9 +268,11 @@ def reduce(state: WorkbenchState, action_id: str, value: object = None) -> Trans
                     jobs_view="list",
                     selected_progress_run_id=None,
                     progress_results=(),
-                    progress_results_limit_reached=False,
+                    progress_results_offset=0,
+                    progress_results_total=0,
                     progress_errors=(),
-                    progress_errors_limit_reached=False,
+                    progress_errors_offset=0,
+                    progress_errors_total=0,
                     job_detail_loading=False,
                 )
             )
@@ -748,30 +761,77 @@ def reduce(state: WorkbenchState, action_id: str, value: object = None) -> Trans
         return Transition(replace(state, mode=UiMode.CONFIRM, overlay=overlay, status=""))
     if action_id == "mail.learn":
         return _open_learning_target(state)
-    if action_id in {"mail.preview-rules", "mail.rule-run"}:
+    if action_id == "mail.preview-rules":
         folder = _selected_folder(state)
         if folder is None:
             return Transition(replace(state, status="Select a mailbox folder before starting a rule run."))
         from ..application.rule_run import RuleRunRequest
 
-        request = RuleRunRequest(folders=(folder.name,), limit=10)
-        if action_id == "mail.preview-rules":
-            return _begin_rule_run(state, request)
-        overlay = EditorOverlay(
-            "jobs.run-options",
-            "Rule run options · TOML",
-            initial_value=rule_run_editor_text(
-                request,
-                tuple(
-                    folder.name
-                    for folder in state.folders
-                    if folder.selectable and folder.name != state.config_store_folder
-                ),
-            ),
-            multiline=True,
+        return _begin_rule_run(state, RuleRunRequest(folders=(folder.name,), limit=10))
+    if action_id == "mail.rule-run":
+        folder = _selected_folder(state)
+        if folder is None:
+            return Transition(replace(state, status="Select a mailbox folder before configuring a rule run."))
+        available_folders = tuple(
+            item.name for item in state.folders if item.selectable and item.name != state.config_store_folder
         )
-        return Transition(replace(state, mode=UiMode.EDIT, overlay=overlay, status=""))
+        folder_index = available_folders.index(folder.name) if folder.name in available_folders else 0
+        selected = (folder.name,) if folder.name in available_folders else ()
+        available_rules = tuple(rule.id for rule in state.routing_rules.rules if rule.enabled)
+        overlay = RuleRunOverlay(
+            RuleRunDraft(folders=selected, folder_index=folder_index),
+            available_folders,
+            available_rules,
+        )
+        return Transition(replace(state, mode=UiMode.FORM, overlay=overlay, status=""))
     return Transition(state)
+
+
+def _reduce_rule_run_form(state: WorkbenchState, action_id: str) -> Transition:
+    overlay = state.overlay
+    if state.mode is not UiMode.FORM or not isinstance(overlay, RuleRunOverlay):
+        return Transition(state)
+    draft = overlay.draft
+    if action_id == "rule-run-form.cancel":
+        return Transition(replace(state, mode=UiMode.NORMAL, overlay=None, status="Cancelled."))
+    if action_id == "rule-run-form.close-folders":
+        draft = replace(draft, folder_picker_open=False)
+    elif action_id == "rule-run-form.open-folders":
+        draft = replace(draft, folder_picker_open=True)
+    elif action_id == "rule-run-form.accept-folders":
+        draft = replace(draft, folder_picker_open=False)
+    elif action_id == "rule-run-form.next-field":
+        draft = draft.move_folder(1, overlay.available_folders) if draft.folder_picker_open else draft.move_field(1)
+    elif action_id == "rule-run-form.previous-field":
+        draft = draft.move_folder(-1, overlay.available_folders) if draft.folder_picker_open else draft.move_field(-1)
+    elif action_id == "rule-run-form.next-value":
+        if not draft.folder_picker_open:
+            draft = draft.cycle_value(1, rule_ids=overlay.available_rules)
+    elif action_id == "rule-run-form.previous-value":
+        if not draft.folder_picker_open:
+            draft = draft.cycle_value(-1, rule_ids=overlay.available_rules)
+    elif action_id == "rule-run-form.toggle":
+        if draft.folder_picker_open:
+            draft = draft.toggle_selected_folder(overlay.available_folders)
+        elif draft.field_index == 0:
+            draft = draft.toggle_folder_picker()
+        elif draft.field_index in {1, 5}:
+            draft = draft.cycle_value(1, rule_ids=overlay.available_rules)
+    elif action_id == "rule-run-form.first":
+        draft = replace(draft, folder_index=0) if draft.folder_picker_open else replace(draft, field_index=0)
+    elif action_id == "rule-run-form.last":
+        draft = (
+            replace(draft, folder_index=max(len(overlay.available_folders) - 1, 0))
+            if draft.folder_picker_open
+            else replace(draft, field_index=len(RULE_RUN_FIELDS) - 1)
+        )
+    elif action_id == "rule-run-form.submit":
+        if not draft.folders:
+            return Transition(replace(state, status="Select at least one source folder before starting the run."))
+        return _begin_rule_run(state, draft.to_request())
+    else:
+        return Transition(state)
+    return Transition(replace(state, overlay=replace(overlay, draft=draft), status=""))
 
 
 def _opened_detail_matches(state: WorkbenchState) -> bool:
@@ -963,12 +1023,17 @@ def _start_rule_job(state: WorkbenchState, payload: RuleRunEffectRequest) -> Tra
         overlay=None,
         jobs=(*state.jobs, job),
         jobs_view="detail",
+        job_scroll=0,
+        job_follow_tail=True,
+        job_new_rows_while_paused=0,
         job_index=0,
         selected_progress_run_id=None,
         progress_results=(),
-        progress_results_limit_reached=False,
+        progress_results_offset=0,
+        progress_results_total=0,
         progress_errors=(),
-        progress_errors_limit_reached=False,
+        progress_errors_offset=0,
+        progress_errors_total=0,
         job_detail_loading=False,
         rule_run_preflight_running=False,
         pending_rule_run=None,
@@ -1471,16 +1536,82 @@ def _confirm_config_system(state: WorkbenchState, overlay: ConfirmOverlay) -> Tr
     return Transition(state)
 
 
+def _load_saved_progress_page(state: WorkbenchState, offset: int, *, errors: bool) -> Transition:
+    run_id = state.selected_progress_run_id
+    if run_id is None:
+        return Transition(replace(state, status="Select a saved progress run first."))
+    if errors:
+        next_state = replace(
+            state,
+            progress_errors=(),
+            progress_errors_offset=offset,
+            job_scroll=0,
+            job_detail_loading=True,
+            status=f"Loading stored error page at row {offset + 1}…",
+        )
+    else:
+        next_state = replace(
+            state,
+            progress_results=(),
+            progress_results_offset=offset,
+            job_scroll=0,
+            job_detail_loading=True,
+            status=f"Loading stored result page at row {offset + 1}…",
+        )
+    request = ProgressPageRequest(run_id, offset, errors)
+    kind = "jobs.progress.errors" if errors else "jobs.progress.inspect"
+    return Transition(next_state, (Effect(kind, request, _token(next_state)),))
+
+
 def _reduce_jobs(state: WorkbenchState, action_id: str, value: object = None) -> Transition:
+    if action_id.startswith("jobs.page."):
+        if state.selected_progress_run_id is None:
+            return Transition(replace(state, status="Saved result paging is available only for stored runs."))
+        errors = state.jobs_view == "errors"
+        offset = state.progress_errors_offset if errors else state.progress_results_offset
+        total = state.progress_errors_total if errors else state.progress_results_total
+        last_offset = max(((total - 1) // PROGRESS_RESULT_PAGE_SIZE) * PROGRESS_RESULT_PAGE_SIZE, 0)
+        if action_id == "jobs.page.next":
+            target = min(offset + PROGRESS_RESULT_PAGE_SIZE, last_offset)
+        elif action_id == "jobs.page.previous":
+            target = max(offset - PROGRESS_RESULT_PAGE_SIZE, 0)
+        elif action_id == "jobs.page.last":
+            target = last_offset
+        else:
+            target = 0
+        if target == offset:
+            return Transition(state)
+        return _load_saved_progress_page(state, target, errors=errors)
+    if action_id == "jobs.follow":
+        item = _selected_jobs_item(state)
+        if not isinstance(item, JobState):
+            return Transition(replace(state, status="Live tail-follow is available only for live job results."))
+        return Transition(
+            replace(
+                state,
+                job_scroll=0,
+                job_follow_tail=True,
+                job_new_rows_while_paused=0,
+            )
+        )
     if action_id in {"jobs.detail.down", "jobs.detail.up"}:
         item = _selected_jobs_item(state)
         if state.jobs_view == "errors":
-            count = item.live_error_count if isinstance(item, JobState) else len(state.progress_errors)
+            count = item.retained_error_count if isinstance(item, JobState) else len(state.progress_errors)
         else:
             count = item.row_count if isinstance(item, JobState) else len(state.progress_results)
-        maximum = max(count - 20, 0)
-        delta = 10 if action_id == "jobs.detail.down" else -10
-        return Transition(replace(state, job_scroll=min(max(state.job_scroll + delta, 0), maximum)))
+        visible_rows = max(int(value or JOB_LIVE_VISIBLE_ROWS), 1)
+        maximum = max(count - visible_rows, 0)
+        current_scroll = maximum if isinstance(item, JobState) and state.job_follow_tail else state.job_scroll
+        delta = 1 if action_id == "jobs.detail.down" else -1
+        scroll = min(max(current_scroll + delta, 0), maximum)
+        return Transition(
+            replace(
+                state,
+                job_scroll=scroll,
+                job_follow_tail=state.job_follow_tail and scroll == maximum,
+            )
+        )
     if action_id in {"jobs.next", "jobs.previous"}:
         items = job_items(state)
         if not items:
@@ -1499,10 +1630,15 @@ def _reduce_jobs(state: WorkbenchState, action_id: str, value: object = None) ->
                     jobs_view="detail",
                     selected_progress_run_id=None,
                     progress_results=(),
-                    progress_results_limit_reached=False,
+                    progress_results_offset=0,
+                    progress_results_total=0,
                     progress_errors=(),
-                    progress_errors_limit_reached=False,
+                    progress_errors_offset=0,
+                    progress_errors_total=0,
                     job_detail_loading=False,
+                    job_scroll=0,
+                    job_follow_tail=True,
+                    job_new_rows_while_paused=0,
                 )
             )
         run_id = getattr(item, "id", None)
@@ -1511,15 +1647,23 @@ def _reduce_jobs(state: WorkbenchState, action_id: str, value: object = None) ->
         next_state = replace(
             state,
             jobs_view="detail",
+            job_scroll=0,
+            job_follow_tail=False,
+            job_new_rows_while_paused=0,
             selected_progress_run_id=run_id,
             progress_results=(),
-            progress_results_limit_reached=False,
+            progress_results_offset=0,
+            progress_results_total=0,
             progress_errors=(),
-            progress_errors_limit_reached=False,
+            progress_errors_offset=0,
+            progress_errors_total=0,
             job_detail_loading=True,
             status=f"Loading stored results for {run_id}…",
         )
-        return Transition(next_state, (Effect("jobs.progress.inspect", run_id, _token(next_state)),))
+        return Transition(
+            next_state,
+            (Effect("jobs.progress.inspect", ProgressPageRequest(run_id, 0), _token(next_state)),),
+        )
     if action_id == "jobs.stop":
         item = _selected_jobs_item(state)
         if not isinstance(item, JobState) or item.status != "running":
@@ -1544,8 +1688,12 @@ def _reduce_jobs(state: WorkbenchState, action_id: str, value: object = None) ->
                     jobs_view="errors",
                     selected_progress_run_id=None,
                     progress_errors=(),
-                    progress_errors_limit_reached=False,
+                    progress_errors_offset=0,
+                    progress_errors_total=0,
                     job_detail_loading=False,
+                    job_scroll=0,
+                    job_follow_tail=True,
+                    job_new_rows_while_paused=0,
                 )
             )
         run_id = getattr(item, "id", None)
@@ -1554,13 +1702,20 @@ def _reduce_jobs(state: WorkbenchState, action_id: str, value: object = None) ->
         next_state = replace(
             state,
             jobs_view="errors",
+            job_scroll=0,
+            job_follow_tail=False,
+            job_new_rows_while_paused=0,
             selected_progress_run_id=run_id,
             progress_errors=(),
-            progress_errors_limit_reached=False,
+            progress_errors_offset=0,
+            progress_errors_total=0,
             job_detail_loading=True,
             status=f"Loading stored errors for {run_id}…",
         )
-        return Transition(next_state, (Effect("jobs.progress.errors", run_id, _token(next_state)),))
+        return Transition(
+            next_state,
+            (Effect("jobs.progress.errors", ProgressPageRequest(run_id, 0, errors=True), _token(next_state)),),
+        )
     if action_id == "jobs.retry":
         item = _selected_jobs_item(state)
         if item is None or isinstance(item, JobState) or not getattr(item, "error_count", 0):
@@ -2954,6 +3109,18 @@ def _reduce_config_system_event(state: WorkbenchState, event: EffectEvent) -> Tr
     return Transition(state)
 
 
+def _progress_page_request_matches(state: WorkbenchState, event: EffectEvent) -> bool:
+    request = event.payload
+    errors = event.kind == "jobs.progress.errors"
+    return (
+        isinstance(request, ProgressPageRequest)
+        and request.errors == errors
+        and state.jobs_view == ("errors" if errors else "detail")
+        and request.run_id == state.selected_progress_run_id
+        and request.offset == (state.progress_errors_offset if errors else state.progress_results_offset)
+    )
+
+
 def _reduce_jobs_event(state: WorkbenchState, event: EffectEvent) -> Transition:
     if event.error_type:
         if event.kind == "jobs.rule-run.preflight":
@@ -3004,9 +3171,8 @@ def _reduce_jobs_event(state: WorkbenchState, event: EffectEvent) -> Transition:
                     status=f"Progress unavailable ({event.error_type}).",
                 )
             )
-        if (
-            event.kind in {"jobs.progress.inspect", "jobs.progress.errors"}
-            and event.payload == state.selected_progress_run_id
+        if event.kind in {"jobs.progress.inspect", "jobs.progress.errors"} and _progress_page_request_matches(
+            state, event
         ):
             return Transition(
                 replace(
@@ -3090,11 +3256,35 @@ def _reduce_jobs_event(state: WorkbenchState, event: EffectEvent) -> Transition:
         updated = replace(
             job,
             progress=tuple(progress.items()),
-            row_batches=(*job.row_batches, batch.rows),
             live_error_count=job.live_error_count + sum(bool(row.error_code) for row in batch.rows),
             updated_at=timestamp_now(),
+        ).append_rows(batch.rows)
+        viewing_job = (
+            state.workspace is Workspace.JOBS
+            and state.jobs_view in {"detail", "errors"}
+            and state.selected_progress_run_id is None
+            and selected_job_item(state) is job
         )
-        return Transition(replace(state, jobs=tuple(updated if item.id == job.id else item for item in state.jobs)))
+        job_scroll = state.job_scroll
+        new_rows = state.job_new_rows_while_paused
+        dropped_rows = updated.row_count_dropped - job.row_count_dropped
+        if viewing_job and state.job_follow_tail:
+            job_scroll = 0
+            new_rows = 0
+        elif viewing_job:
+            job_scroll = max(state.job_scroll - dropped_rows, 0)
+            if state.jobs_view == "errors":
+                new_rows += sum(bool(row.error_code) for row in batch.rows)
+            else:
+                new_rows += len(batch.rows)
+        return Transition(
+            replace(
+                state,
+                jobs=tuple(updated if item.id == job.id else item for item in state.jobs),
+                job_scroll=job_scroll,
+                job_new_rows_while_paused=new_rows,
+            )
+        )
 
     if event.kind == "jobs.rule-run.execute":
         outcome = event.result
@@ -3161,28 +3351,44 @@ def _reduce_jobs_event(state: WorkbenchState, event: EffectEvent) -> Transition:
         )
     if event.kind == "jobs.progress.inspect":
         outcome = event.result
-        if not isinstance(outcome, ProgressInspectOutcome) or outcome.run_id != state.selected_progress_run_id:
+        if (
+            not _progress_page_request_matches(state, event)
+            or not isinstance(outcome, ProgressInspectOutcome)
+            or outcome.run_id != state.selected_progress_run_id
+            or outcome.offset != state.progress_results_offset
+            or outcome.limit != PROGRESS_RESULT_PAGE_SIZE
+            or len(outcome.results) > PROGRESS_RESULT_PAGE_SIZE
+        ):
             return Transition(state)
         return Transition(
             replace(
                 state,
                 job_detail_loading=False,
                 progress_results=outcome.results,
-                progress_results_limit_reached=outcome.limit_reached,
-                status=f"Loaded {len(outcome.results)} stored result(s).",
+                progress_results_offset=outcome.offset,
+                progress_results_total=outcome.total,
+                status=f"Loaded {len(outcome.results)} of {outcome.total} stored result(s).",
             )
         )
     if event.kind == "jobs.progress.errors":
         outcome = event.result
-        if not isinstance(outcome, ProgressErrorsOutcome) or outcome.run_id != state.selected_progress_run_id:
+        if (
+            not _progress_page_request_matches(state, event)
+            or not isinstance(outcome, ProgressErrorsOutcome)
+            or outcome.run_id != state.selected_progress_run_id
+            or outcome.offset != state.progress_errors_offset
+            or outcome.limit != PROGRESS_RESULT_PAGE_SIZE
+            or len(outcome.errors) > PROGRESS_RESULT_PAGE_SIZE
+        ):
             return Transition(state)
         return Transition(
             replace(
                 state,
                 job_detail_loading=False,
                 progress_errors=outcome.errors,
-                progress_errors_limit_reached=outcome.limit_reached,
-                status=f"Loaded {len(outcome.errors)} stored error(s).",
+                progress_errors_offset=outcome.offset,
+                progress_errors_total=outcome.total,
+                status=f"Loaded {len(outcome.errors)} of {outcome.total} stored error(s).",
             )
         )
     if event.kind == "jobs.progress.reset":
@@ -3193,9 +3399,11 @@ def _reduce_jobs_event(state: WorkbenchState, event: EffectEvent) -> Transition:
             state,
             jobs_loading=False,
             progress_results=(),
-            progress_results_limit_reached=False,
+            progress_results_offset=0,
+            progress_results_total=0,
             progress_errors=(),
-            progress_errors_limit_reached=False,
+            progress_errors_offset=0,
+            progress_errors_total=0,
             selected_progress_run_id=None,
             jobs_notice=f"Deleted {outcome.deleted} progress run(s) for {outcome.folder}.",
         )

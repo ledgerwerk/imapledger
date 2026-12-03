@@ -24,10 +24,21 @@ from imapledger.terminal.components.jobs_view import jobs_rows
 from imapledger.terminal.effects import Effect, EffectEvent
 from imapledger.terminal.events import (
     JobProgressBatch,
+    ProgressErrorsOutcome,
+    ProgressInspectOutcome,
+    ProgressPageRequest,
     RuleRunEffectRequest,
     RuleRunPreflightOutcome,
 )
-from imapledger.terminal.jobs import JobState, result_row
+from imapledger.terminal.jobs import (
+    JOB_STREAM_BATCH_ROWS,
+    JOB_STREAM_QUEUE_SIZE,
+    LIVE_RESULT_RETENTION,
+    PROGRESS_RESULT_PAGE_SIZE,
+    JobResultRow,
+    JobState,
+    result_row,
+)
 from imapledger.terminal.reducer import reduce, reduce_event
 from imapledger.terminal.rule_run_editor import parse_rule_run_editor, rule_run_editor_text
 from imapledger.terminal.state import (
@@ -72,6 +83,9 @@ def test_rule_run_editor_round_trips_multi_folder_options() -> None:
 
 
 def test_preview_shortcut_preflights_then_creates_a_tracked_job() -> None:
+    state = _connected_state()
+    assert action_for_key("x", state).id == "mail.preview-rules"
+    assert action_for_key("X", state).id == "mail.rule-run"
     transition = reduce(_connected_state(), "mail.preview-rules")
 
     assert transition.effects[0].kind == "jobs.rule-run.preflight"
@@ -97,19 +111,26 @@ def test_preview_shortcut_preflights_then_creates_a_tracked_job() -> None:
 
 
 def test_apply_rule_run_requires_delete_authorization_then_y_confirmation() -> None:
-    editor = reduce(_connected_state(), "mail.rule-run")
-    assert editor.state.mode is UiMode.EDIT
-    request_text = (
-        'folders = ["INBOX", "Archive"]\n'
-        "apply = true\n"
-        "limit = 5\n"
-        'sort = "oldest"\n'
-        'rule_scope = ""\n'
-        "new_run = false\n"
-        "retry_errors = false\n"
+    state = _connected_state()
+    open_action = action_for_key("X", state)
+    opened = reduce(state, open_action.id)
+    assert opened.state.mode is UiMode.FORM
+    draft = replace(
+        opened.state.overlay.draft,
+        folders=("INBOX", "Archive"),
+        apply=True,
+        limit=50,
+        field_index=6,
     )
-    preflight = reduce(editor.state, "editor.submit", request_text)
+    form_state = replace(opened.state, overlay=replace(opened.state.overlay, draft=draft))
+    submit_action = action_for_key("enter", form_state)
+    assert submit_action.id == "rule-run-form.submit"
+    preflight = reduce(form_state, submit_action.id)
+    assert preflight.effects[0].kind == "jobs.rule-run.preflight"
     payload = preflight.effects[0].payload
+    assert payload.request.folders == ("INBOX", "Archive")
+    assert payload.request.apply is True
+    assert payload.request.limit == 50
     event = EffectEvent(
         "jobs.rule-run.preflight",
         payload,
@@ -138,6 +159,8 @@ def test_apply_rule_run_requires_delete_authorization_then_y_confirmation() -> N
     assert started.effects[0].payload.request.allow_delete is True
     assert started.state.jobs[0].request.folders == ("INBOX", "Archive")
     assert started.state.workspace is Workspace.JOBS
+    assert started.state.job_follow_tail
+    assert started.state.job_new_rows_while_paused == 0
 
 
 def test_rule_run_results_retain_source_folder_and_matcher_provenance() -> None:
@@ -206,6 +229,115 @@ def test_live_progress_batches_update_counters_and_keep_each_source_folder() -> 
 
     assert [row.source_folder for row in updated.jobs[0].rows] == ["INBOX", "Archive"]
     assert [folder for folder, _run in updated.jobs[0].progress] == ["INBOX", "Archive"]
+
+
+def test_live_job_follow_pauses_on_manual_scroll_and_resumes_at_new_tail() -> None:
+    rows = tuple(SimpleNamespace(error_code=None) for _ in range(25))
+    job = JobState("job-id", SimpleNamespace(folders=("INBOX",), apply=False), row_batches=(rows,))
+    state = replace(
+        initial_state(),
+        workspace=Workspace.JOBS,
+        jobs_view="detail",
+        jobs=(job,),
+        job_follow_tail=True,
+    )
+    assert action_for_key("G", state).id == "jobs.follow"
+
+    batch = JobProgressBatch("job-id", tuple(SimpleNamespace(error_code=None) for _ in range(2)), ())
+    event = EffectEvent("jobs.rule-run.progress", None, RequestToken(0), result=batch)
+    following = reduce_event(state, event).state
+    assert following.job_scroll == 0
+    assert following.job_follow_tail
+
+    paused = reduce(following, "jobs.detail.up").state
+    assert paused.job_scroll == 6
+    assert not paused.job_follow_tail
+
+    more = JobProgressBatch("job-id", tuple(SimpleNamespace(error_code=None) for _ in range(3)), ())
+    paused = reduce_event(paused, replace(event, result=more)).state
+    assert paused.job_scroll == 6
+    assert paused.job_new_rows_while_paused == 3
+
+    resumed = reduce(paused, "jobs.follow").state
+    assert resumed.job_scroll == 0
+    assert resumed.job_follow_tail
+    assert resumed.job_new_rows_while_paused == 0
+
+
+def test_live_jobs_use_terminal_height_and_show_request_progress() -> None:
+    rows = tuple(
+        JobResultRow("INBOX", uid, "no_match", None, "JEV", "-", "keep", None, None, False, False)
+        for uid in range(1, 101)
+    )
+    progress = SimpleNamespace(
+        scanned_count=100,
+        match_count=12,
+        moved_count=3,
+        error_count=0,
+        status="running",
+    )
+    request = SimpleNamespace(
+        folders=("INBOX", "Archive"),
+        apply=False,
+        limit=1000,
+        rule_scope=None,
+        sort="oldest",
+    )
+    job = JobState("job-id", request, progress=(("INBOX", progress), ("Archive", progress)), row_batches=(rows,))
+    state = replace(
+        initial_state(),
+        workspace=Workspace.JOBS,
+        jobs_view="detail",
+        jobs=(job,),
+        job_follow_tail=True,
+    )
+
+    tall = "".join(text for _style, text in jobs_rows(state, width=120, height=60))
+    short = "".join(text for _style, text in jobs_rows(state, width=120, height=24))
+
+    assert tall.count("UID ") > 20
+    assert short.count("UID ") < tall.count("UID ")
+    assert "UID 100" in tall and "UID 100" in short
+    assert "PREVIEW" in tall
+    assert "INBOX, Archive" in tall
+    assert "1000 per folder" in tall
+    assert "200 scanned / max 1000 per folder" in tall
+    assert "24 matched" in tall and "6 moved" in tall
+    assert "LIVE · following newest results" in tall
+
+
+def test_live_job_retention_is_bounded_and_reported() -> None:
+    rows = tuple(
+        JobResultRow("INBOX", uid, "no_match", None, "JEV", "-", "keep", None, None, False, False)
+        for uid in range(1, LIVE_RESULT_RETENTION + 6)
+    )
+    job = JobState("job-id", SimpleNamespace(folders=("INBOX",), apply=False))
+    state = replace(
+        initial_state(),
+        workspace=Workspace.JOBS,
+        jobs_view="detail",
+        jobs=(job,),
+        job_follow_tail=True,
+    )
+    event = EffectEvent(
+        "jobs.rule-run.progress",
+        None,
+        RequestToken(0),
+        result=JobProgressBatch("job-id", rows, ()),
+    )
+
+    updated = reduce_event(state, event).state
+    retained_job = updated.jobs[0]
+    rendered = "".join(text for _style, text in jobs_rows(updated, width=120, height=30))
+
+    assert retained_job.row_count == LIVE_RESULT_RETENTION
+    assert retained_job.row_count_dropped == 5
+    assert retained_job.row_count_total == LIVE_RESULT_RETENTION + 5
+    assert retained_job.rows_slice(0, 1)[0].uid == 6
+    assert "newest 5,000 of 5,005 results" in rendered
+    assert "Use the saved run after completion" in rendered
+    assert "UID 5005" in rendered
+    assert rendered.count("UID ") < LIVE_RESULT_RETENTION
 
 
 def test_stop_requests_are_cooperative_and_persist_in_job_state() -> None:
@@ -346,6 +478,7 @@ def test_saved_job_detail_sanitizes_folders_and_marks_provenance_unknown() -> No
         progress_runs=(run,),
         selected_progress_run_id=run.id,
         progress_results=(result,),
+        progress_results_total=1,
     )
 
     text = "".join(fragment for _style, fragment in jobs_rows(state, width=120))
@@ -355,12 +488,134 @@ def test_saved_job_detail_sanitizes_folders_and_marks_provenance_unknown() -> No
     assert "Unknown" in text
 
 
-def test_job_result_bridge_applies_backpressure_without_losing_threaded_rows(monkeypatch) -> None:
+def test_saved_result_pages_reach_first_last_and_keep_only_finite_rows() -> None:
+    run = SimpleNamespace(
+        id="saved-run",
+        source_folder="INBOX",
+        status="completed",
+        mode="full",
+        rule_scope=None,
+        sort_direction="oldest",
+        uidvalidity=7,
+        lower_bound_uid=0,
+        high_watermark_uid=1000,
+        cursor_uid=1000,
+        scanned_count=1000,
+        match_count=0,
+        moved_count=0,
+        deleted_count=0,
+        kept_count=0,
+        error_count=250,
+        started_at="started",
+        updated_at="updated",
+        completed_at="completed",
+    )
+    state = replace(
+        initial_state(),
+        workspace=Workspace.JOBS,
+        progress_runs=(run,),
+    )
+
+    def rows(start: int, stop: int, *, error: bool = False):
+        return tuple(
+            SimpleNamespace(
+                uid=uid,
+                outcome="error" if error else "no_match",
+                winner_rule_id=None,
+                destination=None,
+                configured_action=None,
+                applied=False,
+                confirmed=False,
+                error_code="TimeoutError" if error else None,
+            )
+            for uid in range(start, stop)
+        )
+
+    def finish_page(transition, outcome):
+        effect = transition.effects[0]
+        return reduce_event(
+            transition.state,
+            EffectEvent(effect.kind, effect.payload, effect.token, result=outcome),
+        )
+
+    selected = reduce(state, "jobs.select")
+    request = selected.effects[0].payload
+    assert request == ProgressPageRequest(run.id, 0)
+    first_outcome = ProgressInspectOutcome(run.id, 0, PROGRESS_RESULT_PAGE_SIZE, 1000, rows(1, 101))
+    assert first_outcome.has_next and not first_outcome.has_previous
+    first_page = finish_page(selected, first_outcome).state
+    assert tuple(row.uid for row in first_page.progress_results) == tuple(range(1, 101))
+    assert len(first_page.progress_results) == PROGRESS_RESULT_PAGE_SIZE
+
+    next_action = action_for_key("]", first_page)
+    assert next_action.id == "jobs.page.next"
+    next_page_request = reduce(first_page, next_action.id)
+    assert next_page_request.effects[0].payload.offset == 100
+    stale_page = reduce_event(
+        next_page_request.state,
+        EffectEvent(
+            "jobs.progress.inspect",
+            request,
+            selected.effects[0].token,
+            result=first_outcome,
+        ),
+    )
+    assert stale_page.state.progress_results == ()
+    second_page = finish_page(
+        next_page_request,
+        ProgressInspectOutcome(run.id, 100, PROGRESS_RESULT_PAGE_SIZE, 1000, rows(101, 201)),
+    ).state
+    assert tuple(row.uid for row in second_page.progress_results) == tuple(range(101, 201))
+    previous_action = action_for_key("pageup", second_page)
+    assert previous_action.id == "jobs.page.previous"
+    previous_request = reduce(second_page, previous_action.id)
+    assert previous_request.effects[0].payload.offset == 0
+
+    last_action = action_for_key("G", second_page)
+    assert last_action.id == "jobs.page.last"
+    last_request = reduce(second_page, last_action.id)
+    assert last_request.effects[0].payload.offset == 900
+    last_outcome = ProgressInspectOutcome(run.id, 900, PROGRESS_RESULT_PAGE_SIZE, 1000, rows(901, 1001))
+    assert last_outcome.has_previous and not last_outcome.has_next
+    last_page = finish_page(last_request, last_outcome).state
+    assert len(last_page.progress_results) == PROGRESS_RESULT_PAGE_SIZE
+    assert last_page.progress_results[-1].uid == 1000
+    rendered = "".join(text for _style, text in jobs_rows(last_page, width=120, height=30))
+    assert "Stored results 901–1,000 of 1,000" in rendered
+
+    first_action = action_for_key("g", last_page)
+    assert first_action.id == "jobs.page.first"
+    first_request = reduce(last_page, first_action.id)
+    assert first_request.effects[0].payload.offset == 0
+
+    error_transition = reduce(last_page, "jobs.errors")
+    error_request = error_transition.effects[0].payload
+    assert error_request == ProgressPageRequest(run.id, 0, errors=True)
+    error_page = finish_page(
+        error_transition,
+        ProgressErrorsOutcome(run.id, 0, PROGRESS_RESULT_PAGE_SIZE, 250, rows(1, 101, error=True)),
+    ).state
+    assert len(error_page.progress_errors) == PROGRESS_RESULT_PAGE_SIZE
+    error_last_transition = reduce(error_page, action_for_key("G", error_page).id)
+    assert error_last_transition.effects[0].payload.offset == 200
+    final_errors = finish_page(
+        error_last_transition,
+        ProgressErrorsOutcome(run.id, 200, PROGRESS_RESULT_PAGE_SIZE, 250, rows(201, 251, error=True)),
+    ).state
+    assert tuple(row.uid for row in final_errors.progress_errors) == tuple(range(201, 251))
+    assert len(final_errors.progress_errors) == 50
+    error_rendered = "".join(text for _style, text in jobs_rows(final_errors, width=120, height=30))
+    assert "Stored errors 201–250 of 250" in error_rendered
+
+
+def test_job_result_bridge_publishes_first_row_before_finish_and_preserves_threaded_rows(monkeypatch) -> None:
     async def verify() -> None:
         loop = asyncio.get_running_loop()
         owner_thread = threading.current_thread()
         events = []
         dispatch_threads = []
+        first_added = threading.Event()
+        release_finish = threading.Event()
 
         def dispatch(event) -> None:
             events.append(event)
@@ -376,24 +631,35 @@ def test_job_result_bridge_applies_backpressure_without_losing_threaded_rows(mon
         )
 
         def produce() -> None:
-            for uid in range(250):
+            bridge.add("Archive", 0, object())
+            first_added.set()
+            release_finish.wait()
+            for uid in range(1, 250):
                 bridge.add("Archive", uid, object())
             bridge.finish()
 
         worker = threading.Thread(target=produce)
-
         worker.start()
+        assert await asyncio.to_thread(first_added.wait, 3)
+        for _ in range(100):
+            if events:
+                break
+            await asyncio.sleep(0.01)
+        first_row_delivered_before_finish = bool(events) and worker.is_alive()
+        release_finish.set()
         await asyncio.to_thread(worker.join, 3)
         for _ in range(100):
-            if len(events) == 3:
+            if sum(len(event.result.rows) for event in events) == 250:
                 break
             await asyncio.sleep(0.01)
 
         assert not worker.is_alive()
-        assert len(events) == 3
+        assert first_row_delivered_before_finish
+        assert len(events[0].result.rows) == 1
+        assert all(len(event.result.rows) <= JOB_STREAM_BATCH_ROWS for event in events)
+        assert bridge._queue.maxsize == JOB_STREAM_QUEUE_SIZE
+        assert sum(len(event.result.rows) for event in events) == 250
         assert all(thread is owner_thread for thread in dispatch_threads)
-        batches = [event.result for event in events]
-        assert [len(batch.rows) for batch in batches] == [100, 100, 50]
-        assert [row[1] for batch in batches for row in batch.rows] == list(range(250))
+        assert [row[1] for event in events for row in event.result.rows] == list(range(250))
 
     asyncio.run(verify())

@@ -25,6 +25,7 @@ def test_progress_operation_queries_errors_and_resets_exact_folder(tmp_path) -> 
         sort_direction="oldest",
     )
     store.record_result(run.id, uid=9, outcome="error", error_code="RuntimeError")
+    store.record_result(run.id, uid=10, outcome="no_match")
     operation = ProgressOperation(settings, store.path)
 
     runs = operation.list_runs(folder="INBOX")
@@ -32,6 +33,9 @@ def test_progress_operation_queries_errors_and_resets_exact_folder(tmp_path) -> 
     assert operation.latest_run("INBOX").id == run.id
     assert operation.latest_run_with_errors("INBOX").id == run.id
     assert operation.errors(run.id)[0].uid == 9
+    assert operation.results(run.id, limit=1, offset=1)[0].uid == 10
+    assert operation.result_count(run.id) == 2
+    assert operation.error_result_count(run.id) == 1
     assert operation.reset_folder("INBOX") == 1
     assert operation.list_runs(folder="INBOX") == ()
 
