@@ -4,8 +4,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from typer.testing import CliRunner
-
 from imapledger import cli, config_store_cli
 from imapledger.application import doctor as doctor_operations
 from imapledger.config import ConfigStoreSettings, ImapSettings, Settings
@@ -15,6 +13,8 @@ from imapledger.preflight import SourcePreflightResult
 from imapledger.routing_models import RoutingRule, RuleType
 from imapledger.routing_models import RuleMatch as RoutingRuleMatch
 from imapledger.routing_models import RuleSet as RoutingRuleSet
+from typer.testing import CliRunner
+
 from tests.fakes import ConfigStoreFakeClient
 
 STORE_FOLDER = "INBOX.imapledger.Config"

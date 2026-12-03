@@ -3,7 +3,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-
 from imapledger.config import ImapSettings, Settings
 from imapledger.mailbox import DeleteResult, MailboxSnapshot, MoveResult
 from imapledger.routing_action_service import RoutingActionService

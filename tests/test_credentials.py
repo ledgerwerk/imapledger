@@ -2,17 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-from vaultconfig.secrets import (
-    DEFAULT_MIN_PASSPHRASE_LENGTH,
-    FileVault,
-    SecretBackendInfo,
-    VaultConflictError,
-    VaultError,
-    VaultPassphrasePolicyError,
-)
-
 import imapledger.credentials as credentials
+import pytest
 from imapledger.config import AuthSource, ImapAuthSettings, ImapSettings
 from imapledger.credentials import (
     CredentialBackendUnavailableError,
@@ -31,6 +22,14 @@ from imapledger.credentials import (
     resolve_credential,
     store_imap_credential,
     vault_secret_name,
+)
+from vaultconfig.secrets import (
+    DEFAULT_MIN_PASSPHRASE_LENGTH,
+    FileVault,
+    SecretBackendInfo,
+    VaultConflictError,
+    VaultError,
+    VaultPassphrasePolicyError,
 )
 
 PASSPHRASE = "a sufficiently long test passphrase"

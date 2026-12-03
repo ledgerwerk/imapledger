@@ -4,7 +4,6 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
-
 from imapledger.config_errors import (
     ConfigHistoryConflictError,
     ConfigHistoryError,

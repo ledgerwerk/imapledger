@@ -4,9 +4,6 @@ from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 
-from rich.console import Console
-from typer.testing import CliRunner
-
 from imapledger import cli
 from imapledger.application.rules import RuleLearningPreview
 from imapledger.config import ImapSettings, Settings, load_settings, write_settings
@@ -28,6 +25,8 @@ from imapledger.routing_models import (
 )
 from imapledger.rule_candidates import build_rule_candidates
 from imapledger.rules import RuleMatch
+from rich.console import Console
+from typer.testing import CliRunner
 
 
 def _write_config(path: Path) -> None:

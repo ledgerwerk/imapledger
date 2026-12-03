@@ -1,0 +1,12 @@
+"""Application identity and legacy compatibility identifiers."""
+
+APP_NAME = "postlatch"
+DISPLAY_NAME = "Postlatch"
+DISTRIBUTION_NAME = "postlatch"
+CLI_NAME = "postlatch"
+LEGACY_APP_NAME = "imapledger"
+LEGACY_CLI_NAME = "imapledger"
+KEYRING_PREFIX = "postlatch"
+LEGACY_KEYRING_PREFIX = "imapledger"
+CONFIG_SNAPSHOT_HEADER_PREFIX = "X-Postlatch"
+LEGACY_CONFIG_SNAPSHOT_HEADER_PREFIX = "X-Imapledger"

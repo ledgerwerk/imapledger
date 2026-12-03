@@ -2,10 +2,6 @@ import asyncio
 from dataclasses import replace
 from pathlib import Path
 
-from prompt_toolkit.input import create_pipe_input
-from prompt_toolkit.layout import HSplit, VSplit
-from prompt_toolkit.output import DummyOutput
-
 from imapledger.application.session import AppSession, SessionState
 from imapledger.config import AuthSource, ImapAuthSettings, ImapSettings, Settings, write_settings
 from imapledger.credentials import ResolvedCredential
@@ -15,6 +11,9 @@ from imapledger.terminal.app import TerminalRuntime
 from imapledger.terminal.reducer import reduce
 from imapledger.terminal.state import EditorOverlay, MailPanel, PageState, UiMode, WorkbenchState, Workspace
 from imapledger.terminal.system import ConnectRequest
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.layout import HSplit, VSplit
+from prompt_toolkit.output import DummyOutput
 
 
 def _run_keys(session: AppSession, keys: str) -> TerminalRuntime:

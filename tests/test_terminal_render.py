@@ -1,11 +1,6 @@
 from dataclasses import replace
 from types import SimpleNamespace
 
-from prompt_toolkit.data_structures import Size
-from prompt_toolkit.layout import VSplit
-from prompt_toolkit.output import DummyOutput
-from prompt_toolkit.utils import get_cwidth
-
 from imapledger.application.session import AppSession
 from imapledger.mail_service import MessageDetail
 from imapledger.mailbox import FolderInfo, MailboxItem
@@ -32,6 +27,10 @@ from imapledger.terminal.state import (
     Workspace,
 )
 from imapledger.terminal.theme import build_style, color_enabled_from_environment
+from prompt_toolkit.data_structures import Size
+from prompt_toolkit.layout import VSplit
+from prompt_toolkit.output import DummyOutput
+from prompt_toolkit.utils import get_cwidth
 
 
 def test_terminal_safe_removes_ansi_strings_and_controls() -> None:

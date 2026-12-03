@@ -3,9 +3,6 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from pyjev.decisions import BundleDecision, ChoiceDecision, NoulDecision
-from pyjev.results import BundleResult, ChoiceResult, NoulResult
-
 from imapledger.config import ActionKind, MessageAction
 from imapledger.message import MailMessage
 from imapledger.routing_actions import RuleAction
@@ -20,6 +17,8 @@ from imapledger.rule_learning import (
     learn_rule_proposal,
 )
 from imapledger.rules import RuleError, RuleMatch
+from pyjev.decisions import BundleDecision, ChoiceDecision, NoulDecision
+from pyjev.results import BundleResult, ChoiceResult, NoulResult
 
 
 class FakeJev:

@@ -2,10 +2,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from typer.testing import CliRunner
-
 import imapledger.terminal.app as terminal_app
 from imapledger import cli
+from typer.testing import CliRunner
 
 
 def test_ui_uses_prompt_toolkit_by_default(monkeypatch, tmp_path: Path) -> None:

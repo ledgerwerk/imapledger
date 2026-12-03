@@ -2,7 +2,7 @@ schema_version = 3
 
 [project]
 uuid = "02295553-b8e5-4e3c-80b9-eb3eff4dcb10"
-name = "imapledger"
+name = "postlatch"
 
 [ledgers.taskledger.mounts.data]
 storage = "external"

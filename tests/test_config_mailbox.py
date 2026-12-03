@@ -3,10 +3,10 @@ from __future__ import annotations
 import inspect
 
 import pytest
-
 from imapledger.config_errors import ConfigSnapshotIntegrityError, ConfigStoreFolderMissingError
 from imapledger.config_mailbox import ConfigStoreMailbox, ConfigStoreOperationError
 from imapledger.config_snapshot import create_snapshot, serialize_snapshot
+
 from tests.fakes import ConfigStoreFakeClient, raw_message
 
 STORE_FOLDER = "INBOX.imapledger.Config"

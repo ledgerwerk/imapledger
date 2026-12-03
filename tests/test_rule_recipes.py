@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import pytest
-from pyjev.decisions import NoulDecision
-
 from imapledger.evidence import build_message_evidence
 from imapledger.message import MailMessage
 from imapledger.routing_actions import RuleAction
@@ -15,6 +13,7 @@ from imapledger.rule_recipes import (
     list_recipes,
     materialize_recipe,
 )
+from pyjev.decisions import NoulDecision
 
 
 def _evidence(*, spam_flag: str = "", subject: str = "subject"):

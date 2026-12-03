@@ -3,11 +3,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-import pytest
-from ledgercore import AtomicWriteError
-from vaultconfig.secrets import DEFAULT_MIN_PASSPHRASE_LENGTH
-
 import imapledger.config as config_module
+import pytest
 from imapledger.config import (
     ActionKind,
     AuthSource,
@@ -27,6 +24,8 @@ from imapledger.config import (
     write_auth_config,
     write_settings,
 )
+from ledgercore import AtomicWriteError
+from vaultconfig.secrets import DEFAULT_MIN_PASSPHRASE_LENGTH
 
 
 def _settings(*, mail: MailSettings | None = None) -> Settings:

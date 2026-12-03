@@ -2,9 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from typer.testing import CliRunner
-
 from imapledger import cli
+from typer.testing import CliRunner
 
 
 def test_folders_help_describes_read_only_command_and_options() -> None:

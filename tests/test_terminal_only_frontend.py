@@ -4,9 +4,8 @@ import ast
 import tomllib
 from pathlib import Path
 
-from typer.testing import CliRunner
-
 from imapledger import cli
+from typer.testing import CliRunner
 
 ROOT = Path(__file__).resolve().parents[1]
 

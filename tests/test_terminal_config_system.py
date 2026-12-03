@@ -184,10 +184,9 @@ def test_system_credential_effect_clears_secret_after_secure_store_call(monkeypa
 
 
 def test_credential_wizard_keeps_secret_values_out_of_workbench_state(tmp_path: Path) -> None:
-    from prompt_toolkit.output import DummyOutput
-
     from imapledger.application.session import AppSession
     from imapledger.terminal.state import EditorOverlay
+    from prompt_toolkit.output import DummyOutput
 
     session = AppSession(tmp_path / "missing.toml")
     session.load_local()
@@ -226,10 +225,9 @@ def test_credential_wizard_keeps_secret_values_out_of_workbench_state(tmp_path: 
 
 
 def test_vault_passphrase_wizard_uses_labeled_secret_fields(tmp_path: Path) -> None:
-    from prompt_toolkit.output import DummyOutput
-
     from imapledger.application.session import AppSession
     from imapledger.terminal.state import EditorOverlay
+    from prompt_toolkit.output import DummyOutput
 
     session = AppSession(tmp_path / "missing.toml")
     session.load_local()

@@ -3,7 +3,6 @@ from __future__ import annotations
 import sqlite3
 
 import pytest
-
 from imapledger.config import ImapSettings, Settings
 from imapledger.progress_store import (
     ProgressResumeError,

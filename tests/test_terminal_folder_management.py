@@ -4,9 +4,6 @@ import asyncio
 from dataclasses import replace
 from pathlib import Path
 
-from prompt_toolkit.input import create_pipe_input
-from prompt_toolkit.output import DummyOutput
-
 from imapledger.application.folders import FolderCreateRequest, FolderRenameRequest
 from imapledger.application.session import AppSession
 from imapledger.mailbox import FolderInfo
@@ -21,6 +18,8 @@ from imapledger.terminal.folder_form import (
 )
 from imapledger.terminal.reducer import reduce
 from imapledger.terminal.state import UiMode, WorkbenchState
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
 
 
 def _folder(

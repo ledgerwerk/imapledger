@@ -6,7 +6,6 @@ from email.policy import default
 from pathlib import Path
 
 import pytest
-
 from imapledger.config_errors import ConfigSnapshotError, ConfigSnapshotIntegrityError
 from imapledger.config_snapshot import (
     ConfigSnapshot,

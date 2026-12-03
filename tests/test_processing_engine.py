@@ -4,9 +4,6 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-from pyjev.decisions import BundleDecision, ChoiceDecision
-from pyjev.results import BundleResult, ChoiceResult, NoulResult
-
 from imapledger.config import ImapSettings, Settings
 from imapledger.learning_store import LearningStore
 from imapledger.mailbox import MailboxItem, MailboxRunMetadata
@@ -29,6 +26,8 @@ from imapledger.routing_models import (
     RuleType,
 )
 from imapledger.rules import RuleMatch
+from pyjev.decisions import BundleDecision, ChoiceDecision
+from pyjev.results import BundleResult, ChoiceResult, NoulResult
 
 
 class _FakeEvaluator:

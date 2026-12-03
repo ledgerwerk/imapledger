@@ -3,10 +3,6 @@ from __future__ import annotations
 from io import BytesIO
 
 import pytest
-from PIL import Image as PillowImage
-from PIL import UnidentifiedImageError
-from pyjev import BundleDecision, BundleResult, ChoiceResult, Image, NoulResult, ScoreResult
-
 from imapledger.image_analysis import (
     IMAGE_ROLES,
     ImageAnalysisService,
@@ -15,6 +11,9 @@ from imapledger.image_analysis import (
     ImageRecommendation,
 )
 from imapledger.message import MailImage, MailMessage
+from PIL import Image as PillowImage
+from PIL import UnidentifiedImageError
+from pyjev import BundleDecision, BundleResult, ChoiceResult, Image, NoulResult, ScoreResult
 
 
 def _png_bytes(size: tuple[int, int] = (400, 300), *, mode: str = "RGB") -> bytes:

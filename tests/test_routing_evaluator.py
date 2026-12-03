@@ -1,9 +1,6 @@
 from __future__ import annotations
 
 import pytest
-from pyjev.decisions import BundleDecision
-from pyjev.results import BundleResult, NoulResult
-
 from imapledger.message import MailMessage
 from imapledger.routing_actions import RuleAction
 from imapledger.routing_evaluator import SemanticRoutingEvaluator
@@ -20,6 +17,8 @@ from imapledger.routing_models import (
 )
 from imapledger.rule_recipes.spam import SIGNAL_NAMES
 from imapledger.rules import RuleMatch
+from pyjev.decisions import BundleDecision
+from pyjev.results import BundleResult, NoulResult
 
 
 class FakeJev:

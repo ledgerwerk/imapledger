@@ -3,9 +3,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-import pytest
-
 import imapledger.rules as rules_module
+import pytest
 from imapledger.config import ActionKind, MessageAction
 from imapledger.message import MailMessage
 from imapledger.rules import (

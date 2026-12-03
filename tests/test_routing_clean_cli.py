@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 import pytest
-from typer.testing import CliRunner
-
 from imapledger import cli
 from imapledger.config import ImapSettings, Settings
 from imapledger.progress_store import ProgressStore, account_identity_key
 from imapledger.routing_config import load_routing_rules
+from typer.testing import CliRunner
 
 
 def _settings() -> Settings:

@@ -2,9 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 import imapledger.credential_service as credential_service
+import pytest
 from imapledger.config import AuthSource, ConfigError, ImapAuthSettings, ImapSettings, Settings
 from imapledger.credentials import (
     CredentialAlreadyExistsError,

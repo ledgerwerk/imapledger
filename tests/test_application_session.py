@@ -2,7 +2,6 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-
 from imapledger.application.session import AppSession, SessionState
 from imapledger.config import AuthSource, ImapAuthSettings, ImapSettings, Settings, write_settings
 from imapledger.credentials import CredentialStatus

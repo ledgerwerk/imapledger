@@ -7,7 +7,6 @@ from email.policy import default
 from pathlib import Path
 
 import pytest
-
 from imapledger.config import ConfigStoreSettings
 from imapledger.config_diff import DiffDirection
 from imapledger.config_errors import (
@@ -23,6 +22,7 @@ from imapledger.config_ledger import (
 )
 from imapledger.config_mailbox import ConfigStoreMailbox
 from imapledger.config_snapshot import create_snapshot, serialize_snapshot
+
 from tests.fakes import ConfigStoreFakeClient
 
 STORE_FOLDER = "INBOX.imapledger.Config"

@@ -1,10 +1,10 @@
 [codecrate]
-output = "context_imapledger.md"
+output = "context_postlatch.md"
 keep_docstrings = true
 dedupe = true
 respect_gitignore = true
 # exclude = ["*/.venv/*", "integration_tests", "examples", "docs"]
-gitignore_allow = ["imapledger/_version.py"]
+gitignore_allow = ["postlatch/_version.py"]
 exclude = [
   "*/.venv/*",
   "todo.md",

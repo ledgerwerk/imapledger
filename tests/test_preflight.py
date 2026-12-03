@@ -3,7 +3,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-
 from imapledger.application.clean import CleanOperation, CleanRequest
 from imapledger.config import ImapSettings, MailSettings, Settings
 from imapledger.preflight import preflight_source

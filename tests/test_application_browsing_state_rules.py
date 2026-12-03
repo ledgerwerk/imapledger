@@ -3,9 +3,6 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from pyjev.decisions import BundleDecision, ChoiceDecision
-from pyjev.results import BundleResult, ChoiceResult, NoulResult
-
 from imapledger.application.rules import RuleLearningOperation, RuleMigrationOperation
 from imapledger.message import MailMessage
 from imapledger.routing_actions import RuleAction
@@ -16,6 +13,8 @@ from imapledger.routing_rule_service import RoutingRuleService
 from imapledger.rule_candidates import build_rule_candidates
 from imapledger.rule_learning import ExistingRuleProposal
 from imapledger.rules import RuleMatch
+from pyjev.decisions import BundleDecision, ChoiceDecision
+from pyjev.results import BundleResult, ChoiceResult, NoulResult
 
 
 def test_rule_migration_apply_uses_preview_and_rejects_stale_file(tmp_path: Path) -> None:

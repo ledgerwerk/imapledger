@@ -1,5 +1,4 @@
 import pytest
-
 from imapledger.mailbox import FolderInfo
 from imapledger.terminal.components.editor import editor_prompt
 from imapledger.terminal.reducer import reduce

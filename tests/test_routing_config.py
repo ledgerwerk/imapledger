@@ -3,7 +3,6 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-
 from imapledger.routing_actions import RuleAction
 from imapledger.routing_config import (
     RULE_SCHEMA,
