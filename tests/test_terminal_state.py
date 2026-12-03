@@ -84,7 +84,6 @@ def test_rule_run_draft_folder_picker_and_retry_constraints() -> None:
         RuleRunDraft(limit=10.0)
 
 
-
 def test_multiline_editor_discard_confirmation_can_cancel_or_discard() -> None:
     editor = EditorOverlay("rules.rule-editor", "Edit rule", "original", multiline=True, dirty=True)
     state = WorkbenchState(mode=UiMode.EDIT, overlay=editor)
@@ -130,8 +129,5 @@ def test_editor_prompt_uses_metadata_and_shows_validation_and_dirty_state() -> N
     assert "F2 save · Enter newline · Esc cancel" in rendered
     assert "invalid TOML" in rendered
 
-    read_only = "".join(
-        text
-        for _, text in editor_prompt(EditorOverlay("preview", "Preview", read_only=True))
-    )
+    read_only = "".join(text for _, text in editor_prompt(EditorOverlay("preview", "Preview", read_only=True)))
     assert "Read-only · Esc close" in read_only

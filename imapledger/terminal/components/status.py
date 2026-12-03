@@ -15,8 +15,7 @@ def status_line(state: WorkbenchState, *, width: int) -> StyleAndTextTuples:
     active_jobs = sum(job.status in {"running", "stop-requested"} for job in state.jobs)
     jobs_label = f"{active_jobs} job" if active_jobs == 1 else f"{active_jobs} jobs"
     right = (
-        f"{state.connection_status} · JEV {'ready' if state.rule_service_available else 'unavailable'} · "
-        f"{jobs_label}"
+        f"{state.connection_status} · JEV {'ready' if state.rule_service_available else 'unavailable'} · {jobs_label}"
     )
     available = max(width - 2, 1)
     right_width = min(get_cwidth(right), max(1, available // 2))
@@ -29,11 +28,7 @@ def status_line(state: WorkbenchState, *, width: int) -> StyleAndTextTuples:
 
 
 def notice_line(state: WorkbenchState, *, width: int) -> StyleAndTextTuples:
-    if (
-        state.notice is None
-        and isinstance(state.overlay, EditorOverlay)
-        and state.overlay.validation_error
-    ):
+    if state.notice is None and isinstance(state.overlay, EditorOverlay) and state.overlay.validation_error:
         return []
     message = state.notice.message if state.notice is not None else state.status
     if not message:

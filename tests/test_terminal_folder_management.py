@@ -54,9 +54,7 @@ def test_create_form_uses_selected_supported_parent_and_previews_full_path() -> 
     assert parent_field.state.overlay.draft.field_index == 0
     changed_parent = reduce(parent_field.state, action_for_key("l", parent_field.state).id)
     assert changed_parent.state.overlay.draft.parent_index == 2
-    assert "child folders unsupported" in "".join(
-        text for _, text in folder_form_prefix(changed_parent.state.overlay)
-    )
+    assert "child folders unsupported" in "".join(text for _, text in folder_form_prefix(changed_parent.state.overlay))
 
 
 def test_create_form_keeps_top_level_available_and_blocks_unsupported_nesting() -> None:
@@ -121,7 +119,6 @@ def test_folder_form_keys_do_not_capture_text_in_the_name_field() -> None:
     assert action_for_key("escape", opened.state).id == "folder-form.cancel"
 
 
-
 def test_terminal_create_form_types_leaf_and_submits_full_path(tmp_path: Path) -> None:
     session = AppSession(tmp_path / "missing-config.toml")
     session.load_local()
@@ -133,6 +130,7 @@ def test_terminal_create_form_types_leaf_and_submits_full_path(tmp_path: Path) -
             folders=(_folder("INBOX"),),
         )
         effects = []
+
         def record_effects(pending):
             effects.extend(pending)
             runtime.state = replace(runtime.state, folder_mutation_running=False)

@@ -34,8 +34,6 @@ def test_folder_cursor_movement_does_not_load_folder_or_body() -> None:
     assert opened.effects[0].payload == ("Archive", 50, 0, "newest")
 
 
-
-
 def test_server_search_uses_paged_summary_effect_and_preserves_search_for_next_page() -> None:
     state = WorkbenchState(
         connection_status="CONNECTED",
@@ -70,6 +68,7 @@ def test_server_search_uses_paged_summary_effect_and_preserves_search_for_next_p
     assert filtered.effects == ()
     assert filtered.state.server_search_query == "invoice"
     assert filtered.state.message_filter == "subject 3"
+
 
 def test_pending_folder_mutation_blocks_conflicts_and_surfaces_stale_read_generation() -> None:
     from imapledger.application.folders import FolderCreateRequest
@@ -261,7 +260,6 @@ def test_renaming_inactive_folder_preserves_open_message_detail() -> None:
     assert transition.state.selected_folder == "INBOX"
     assert transition.state.opened_detail is detail
     assert transition.state.folder_generation == 2
-
 
 
 def test_create_refreshes_folder_catalog_without_clearing_open_message() -> None:

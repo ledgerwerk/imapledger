@@ -49,9 +49,7 @@ def test_project_does_not_package_the_retired_frontend_or_depend_on_its_framewor
 def test_production_and_test_sources_do_not_import_the_retired_frontend() -> None:
     python_files = tuple((ROOT / "imapledger").rglob("*.py")) + tuple((ROOT / "tests").rglob("*.py"))
     violations = {
-        f"{path.relative_to(ROOT)}:{line}: {module}"
-        for path in python_files
-        for line, module in _legacy_imports(path)
+        f"{path.relative_to(ROOT)}:{line}: {module}" for path in python_files for line, module in _legacy_imports(path)
     }
 
     assert not violations

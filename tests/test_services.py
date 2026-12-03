@@ -46,7 +46,6 @@ def test_mail_service_lists_pages_and_opens_messages_read_only(monkeypatch) -> N
     assert not hasattr(detail, "persisted_state")
 
 
-
 def test_server_search_returns_summary_pages_without_fetching_message_bodies() -> None:
     class SearchClient:
         use_uid = True

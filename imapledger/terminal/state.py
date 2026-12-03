@@ -31,14 +31,12 @@ class MailPanel(str, Enum):
     DETAIL = "detail"
 
 
-
 class MessageSection(str, Enum):
     BODY = "body"
     DECISION = "decision"
     IMAGES = "images"
     HEADERS = "headers"
     MIME = "mime"
-
 
 
 class NoticeLevel(str, Enum):
@@ -53,6 +51,7 @@ class Notice:
     message: str
     level: NoticeLevel = NoticeLevel.INFO
     sticky: bool = False
+
 
 class UiMode(str, Enum):
     NORMAL = "normal"

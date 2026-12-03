@@ -373,7 +373,6 @@ def test_matcher_selection_stays_visible_and_detail_focus_scrolls() -> None:
     assert action_for_key("j", focused).id == "rules.detail.down"
 
 
-
 def test_empty_rules_view_offers_recipes_without_assuming_a_rule_exists() -> None:
     from imapledger.terminal.components.rules_view import rule_list_rows, rules_detail_rows
 

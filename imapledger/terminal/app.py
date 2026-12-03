@@ -209,9 +209,7 @@ class TerminalRuntime:
             history=None,
             multiline=True,
             on_text_changed=self._buffer_changed,
-            read_only=Condition(
-                lambda: isinstance(self.state.overlay, EditorOverlay) and self.state.overlay.read_only
-            ),
+            read_only=Condition(lambda: isinstance(self.state.overlay, EditorOverlay) and self.state.overlay.read_only),
         )
         self._query_control = BufferControl(self._query_buffer, focusable=True)
         self._query_window = Window(self._query_control, height=1)
@@ -419,7 +417,6 @@ class TerminalRuntime:
     def _notice(self):
         width = self._terminal_width()
         return notice_line(self.state, width=width)
-
 
     def _status(self):
         width = self._terminal_width()
@@ -659,8 +656,7 @@ class TerminalRuntime:
         was_mode = self.state.mode
         previous_overlay = self.state.overlay
         discard_confirmation = (
-            isinstance(previous_overlay, ConfirmOverlay)
-            and previous_overlay.confirm_kind == "editor.discard"
+            isinstance(previous_overlay, ConfirmOverlay) and previous_overlay.confirm_kind == "editor.discard"
         )
         if action_id == "mail.evaluate" and (
             self.session.settings is None or self.session.analysis_service is None or not self.session.connected
@@ -690,11 +686,7 @@ class TerminalRuntime:
         self._start_effects(transition.effects)
         if transition.next_action:
             self._dispatch_action(transition.next_action)
-        returning_to_editor = (
-            was_mode is UiMode.CONFIRM
-            and discard_confirmation
-            and self.state.mode is UiMode.EDIT
-        )
+        returning_to_editor = was_mode is UiMode.CONFIRM and discard_confirmation and self.state.mode is UiMode.EDIT
         if was_mode is not UiMode.EDIT and self.state.mode is UiMode.EDIT:
             overlay = self.state.overlay
             if not returning_to_editor:
@@ -727,9 +719,7 @@ class TerminalRuntime:
             if isinstance(overlay, (FolderCreateOverlay, FolderRenameOverlay)):
                 if was_mode is not UiMode.FORM:
                     initial_value = (
-                        overlay.draft.leaf
-                        if isinstance(overlay, FolderCreateOverlay)
-                        else overlay.draft.new_leaf
+                        overlay.draft.leaf if isinstance(overlay, FolderCreateOverlay) else overlay.draft.new_leaf
                     )
                     self._editor_buffer.text = initial_value
                     self._secret_buffer.text = ""
@@ -1405,9 +1395,8 @@ class TerminalRuntime:
                     self._secret_window if overlay.secret else self._editor_window,
                 ]
             )
-        if (
-            self.state.mode is UiMode.FORM
-            and isinstance(self.state.overlay, (FolderCreateOverlay, FolderRenameOverlay))
+        if self.state.mode is UiMode.FORM and isinstance(
+            self.state.overlay, (FolderCreateOverlay, FolderRenameOverlay)
         ):
             overlay = self.state.overlay
             self._editor_window.height = Dimension.exact(1)
@@ -1518,11 +1507,7 @@ class TerminalRuntime:
                     padding_style="class:panel.separator",
                 )
 
-            active_content = (
-                self._detail_window
-                if self.state.mail_panel is MailPanel.DETAIL
-                else self._message_window
-            )
+            active_content = self._detail_window if self.state.mail_panel is MailPanel.DETAIL else self._message_window
             return VSplit(
                 [folder_column, HSplit([active_content], width=Dimension(weight=1))],
                 padding=1,

@@ -342,7 +342,6 @@ def test_sensitive_config_ledger_views_are_hidden() -> None:
     assert "private-value" not in redact_config_diff(secret_diff)
 
 
-
 def test_config_push_requires_review_then_explicit_confirmation(tmp_path: Path) -> None:
     state = replace(
         initial_state("CONNECTED"),

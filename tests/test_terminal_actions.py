@@ -9,7 +9,6 @@ def test_global_workspace_keys_resolve_without_focus_traversal() -> None:
     assert action_for_key("5", state).id == "workspace.system"
 
 
-
 def test_action_context_and_multi_key_resolution() -> None:
     state = WorkbenchState(workspace=Workspace.MAIL, mail_panel=MailPanel.DETAIL)
     context = action_context(state)
@@ -23,7 +22,6 @@ def test_action_context_and_multi_key_resolution() -> None:
     assert action_for_key("g m", state).id == "workspace.mail"
     assert action_for_key("g r", state).id == "workspace.rules"
     assert action_for_key("g", state) is None
-
 
 
 def test_sequence_aliases_are_visible_and_palette_actions_follow_context() -> None:
@@ -42,6 +40,7 @@ def test_sequence_aliases_are_visible_and_palette_actions_follow_context() -> No
 
     folders = WorkbenchState(workspace=Workspace.MAIL, mail_panel=MailPanel.FOLDERS)
     assert not matching_actions("top of detail", folders)
+
 
 def test_action_registry_exposes_current_global_and_workspace_actions() -> None:
     state = WorkbenchState(workspace=Workspace.MAIL)

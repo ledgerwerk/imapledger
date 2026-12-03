@@ -132,7 +132,6 @@ def test_detail_body_discloses_plain_and_safe_html_sources() -> None:
     assert "<html>" not in html_text
 
 
-
 def test_mime_section_shows_structure_without_raw_source() -> None:
     raw = (
         b"From: sender@example.org\r\n"
@@ -160,8 +159,6 @@ def test_mime_section_shows_structure_without_raw_source() -> None:
     assert "Raw message source is not displayed." in rendered
 
 
-
-
 def test_status_keeps_workspace_context_separate_from_transient_notices() -> None:
     message = MailSummary(44063, "Anne C.", "Invoice", "date", "<44063>", None, frozenset())
     state = WorkbenchState(
@@ -185,9 +182,7 @@ def test_status_keeps_workspace_context_separate_from_transient_notices() -> Non
 
 
 def test_status_context_summarizes_rules_and_running_jobs() -> None:
-    rules = SimpleNamespace(
-        rules=tuple(SimpleNamespace(id="advertisement", enabled=True) for _ in range(4))
-    )
+    rules = SimpleNamespace(rules=tuple(SimpleNamespace(id="advertisement", enabled=True) for _ in range(4)))
     rules_status = "".join(
         text
         for _, text in status_line(
@@ -212,6 +207,8 @@ def test_status_context_summarizes_rules_and_running_jobs() -> None:
     assert "4 rules · advertisement · enabled" in rules_status
     assert "RUNNING · 37 scanned · 12 matched · 0 errors" in jobs_status
     assert "CONNECTED · JEV unavailable · 1 job" in jobs_status
+
+
 def test_footer_shortcuts_are_derived_from_action_registry() -> None:
     state = WorkbenchState()
 
@@ -378,7 +375,6 @@ def test_header_and_panel_titles_use_semantic_focus_and_connection_classes() -> 
     assert message_rows(messages, width=40, focused=True)[0][0] == "class:panel.title.focused"
     detail = replace(connected, mail_panel=MailPanel.DETAIL)
     assert detail_rows(detail, width=40)[0][0] == "class:panel.title.focused"
-
 
 
 def test_mail_layout_uses_compact_standard_and_weighted_wide_panes(tmp_path) -> None:

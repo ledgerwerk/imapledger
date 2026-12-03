@@ -14,7 +14,6 @@ def test_every_registered_application_operation_has_a_terminal_partner() -> None
     assert linked <= OPERATION_BY_ID.keys()
 
 
-
 def _command_name(call: ast.Call, function_name: str) -> str:
     if call.args and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str):
         return call.args[0].value
@@ -79,7 +78,6 @@ def _config_store_paths(tree: ast.Module) -> set[tuple[str, ...]]:
     return paths
 
 
-
 def test_cli_operations_are_registered_for_terminal_parity() -> None:
     cli_tree = ast.parse((ROOT / "imapledger/cli.py").read_text(encoding="utf-8"))
     store_tree = ast.parse((ROOT / "imapledger/config_store_cli.py").read_text(encoding="utf-8"))
@@ -89,6 +87,7 @@ def test_cli_operations_are_registered_for_terminal_parity() -> None:
 
     registered_paths = {operation.cli_path for operation in OPERATION_SPECS}
     assert cli_paths <= registered_paths
+
 
 def test_mutating_operations_link_to_mutation_actions() -> None:
     by_operation = {action.operation_id: action for action in ACTION_SPECS if action.operation_id is not None}

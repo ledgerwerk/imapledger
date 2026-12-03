@@ -87,16 +87,10 @@ def folder_parent_choices(folders: tuple[FolderInfo, ...]) -> tuple[FolderParent
     )
 
 
-def create_folder_overlay(
-    folders: tuple[FolderInfo, ...], selected_folder: str | None
-) -> FolderCreateOverlay:
+def create_folder_overlay(folders: tuple[FolderInfo, ...], selected_folder: str | None) -> FolderCreateOverlay:
     parents = folder_parent_choices(folders)
     selected_index = next(
-        (
-            index
-            for index, parent in enumerate(parents)
-            if parent.name == selected_folder and parent.supports_children
-        ),
+        (index for index, parent in enumerate(parents) if parent.name == selected_folder and parent.supports_children),
         0,
     )
     return FolderCreateOverlay(
@@ -111,14 +105,11 @@ def rename_folder_overlay(folders: tuple[FolderInfo, ...], folder: FolderInfo) -
     has_children = bool(
         folder.delimiter
         and any(
-            item.name != folder.name and item.name.startswith(f"{folder.name}{folder.delimiter}")
-            for item in folders
+            item.name != folder.name and item.name.startswith(f"{folder.name}{folder.delimiter}") for item in folders
         )
     )
     special_use = tuple(
-        name
-        for flag, name in _SPECIAL_USE_NAMES.items()
-        if flag in {value.upper() for value in folder.flags}
+        name for flag, name in _SPECIAL_USE_NAMES.items() if flag in {value.upper() for value in folder.flags}
     )
     return FolderRenameOverlay(
         FolderRenameDraft(folder.name, parent, folder.delimiter, leaf),

@@ -155,7 +155,6 @@ def test_pending_key_sequence_expires(tmp_path: Path) -> None:
     assert runtime.state.quitting
 
 
-
 def test_unrecognized_key_sequence_does_not_dispatch_as_a_shortcut(tmp_path: Path) -> None:
     session = AppSession(tmp_path / "sequence-invalid-config.toml")
     session.load_local()
@@ -391,7 +390,6 @@ def test_editor_container_constrains_prompt_and_places_multiline_buffer_below_ti
         runtime.close()
 
 
-
 def test_connected_terminal_startup_dispatches_mail_refresh(tmp_path: Path) -> None:
     config = tmp_path / "imapledger.toml"
     settings = Settings(
@@ -432,7 +430,6 @@ def test_connected_terminal_startup_dispatches_mail_refresh(tmp_path: Path) -> N
     asyncio.run(scenario())
 
 
-
 def test_multiline_editor_tracks_dirty_state_and_preserves_input_on_cancel(tmp_path: Path) -> None:
     session = AppSession(tmp_path / "missing-config.toml")
     session.load_local()
@@ -458,7 +455,6 @@ def test_multiline_editor_tracks_dirty_state_and_preserves_input_on_cancel(tmp_p
         assert runtime.state.mode is UiMode.NORMAL
         assert runtime._editor_buffer.text == ""
         runtime.close()
-
 
 
 def test_g_slash_opens_current_mailbox_search(tmp_path: Path) -> None:

@@ -13,7 +13,7 @@ def footer_fragments(state: WorkbenchState, *, width: int) -> StyleAndTextTuples
     parts: list[str] = []
     actions = visible_actions(state)
     help_action = next((spec for spec in actions if spec.id == "global.help"), None)
-    help_label = None if help_action is None else f'{", ".join(help_action.display_keys)} {help_action.label}'
+    help_label = None if help_action is None else f"{', '.join(help_action.display_keys)} {help_action.label}"
     for spec in actions:
         if spec.id == "global.help":
             continue

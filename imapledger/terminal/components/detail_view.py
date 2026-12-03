@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from ...image_analysis import ImageAnalysisReport
     from ...message import MailMessage
 
+
 def detail_rows(state: WorkbenchState, *, width: int) -> StyleAndTextTuples:
     title_style = "class:panel.title.focused" if state.mail_panel is MailPanel.DETAIL else "class:panel.title"
     fragments: StyleAndTextTuples = [(title_style, " MESSAGE DETAIL\n")]
@@ -117,6 +118,7 @@ def _mime_rows(message: MailMessage) -> StyleAndTextTuples:
     fragments: StyleAndTextTuples = [("", f" {terminal_line(part)}\n") for part in message.mime_structure]
     fragments.append(("class:muted", " Raw message source is not displayed.\n"))
     return fragments
+
 
 def _decision_rows(state: WorkbenchState) -> StyleAndTextTuples:
     if state.evaluation_running:

@@ -29,12 +29,12 @@ class ActionSpec:
         sequences = tuple("gg" if sequence == ("g", "g") else " ".join(sequence) for sequence in self.key_sequences)
         return (*self.keys, *sequences)
 
+
 @dataclass(frozen=True, slots=True)
 class ActionResolution:
     spec: ActionSpec
     enabled: bool
     reason: str | None = None
-
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +43,7 @@ class ActionContext:
     mode: UiMode
     panel: MailPanel | None
     view: str
+
 
 ACTION_SPECS = (
     ActionSpec("workspace.mail", ("1",), "Mail", "Workspace", key_sequences=(("g", "m"),)),
@@ -1148,11 +1149,7 @@ def action_for_key(key: str, state: WorkbenchState) -> ActionSpec | None:
         and state.selected_progress_run_id is not None
     ):
         return _ACTION_BY_ID["jobs.page.last"]
-    candidates = (
-        spec
-        for spec in ACTION_SPECS
-        if key in spec.keys and action_matches_context(spec, context)
-    )
+    candidates = (spec for spec in ACTION_SPECS if key in spec.keys and action_matches_context(spec, context))
     return min(candidates, key=lambda spec: (spec.workspace is None, spec.panels is None, spec.priority), default=None)
 
 
@@ -1239,8 +1236,6 @@ def _state_view(state: WorkbenchState) -> str:
     return state.rules_view
 
 
-
-
 def action_context(state: WorkbenchState) -> ActionContext:
     return ActionContext(
         workspace=state.workspace,
@@ -1248,6 +1243,7 @@ def action_context(state: WorkbenchState) -> ActionContext:
         panel=state.mail_panel if state.workspace is Workspace.MAIL else None,
         view=_state_view(state),
     )
+
 
 def action_matches_context(
     spec: ActionSpec,
@@ -1264,14 +1260,12 @@ def action_matches_context(
     )
 
 
-
 def _sequence_action(sequence: tuple[str, ...], context: ActionContext) -> ActionSpec | None:
     candidates = (
-        spec
-        for spec in ACTION_SPECS
-        if sequence in spec.key_sequences and action_matches_context(spec, context)
+        spec for spec in ACTION_SPECS if sequence in spec.key_sequences and action_matches_context(spec, context)
     )
     return min(candidates, key=lambda spec: (spec.workspace is None, spec.panels is None, spec.priority), default=None)
+
 
 def _selected_jobs_item(state: WorkbenchState) -> object | None:
     if state.selected_progress_run_id:

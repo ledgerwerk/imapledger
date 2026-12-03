@@ -61,8 +61,6 @@ def _connected_state() -> WorkbenchState:
     )
 
 
-
-
 def test_preview_shortcut_preflights_then_creates_a_tracked_job() -> None:
     state = _connected_state()
     assert action_for_key("x", state).id == "mail.preview-rules"

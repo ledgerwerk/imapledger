@@ -1090,8 +1090,6 @@ def _detail_last_line(state: WorkbenchState) -> int:
     return 12
 
 
-
-
 def _selected_folder(state: WorkbenchState) -> FolderInfo | None:
     if not 0 <= state.folder_index < len(state.folders):
         return None
@@ -3015,9 +3013,9 @@ def reduce_event(state: WorkbenchState, event: EffectEvent) -> Transition:
                 selected_folder = None
                 folder_index = 0
         generation = state.folder_generation + 1
-        clear_message = (
-            event.kind == "mail.rename_folder" and state.selected_folder == event.payload.source
-        ) or (event.kind == "mail.delete_folder" and state.selected_folder == event.payload.name)
+        clear_message = (event.kind == "mail.rename_folder" and state.selected_folder == event.payload.source) or (
+            event.kind == "mail.delete_folder" and state.selected_folder == event.payload.name
+        )
         page = (
             replace(
                 state.page,
