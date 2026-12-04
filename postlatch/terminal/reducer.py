@@ -1168,6 +1168,7 @@ def _begin_rule_run(state: WorkbenchState, request: object) -> Transition:
     )
     return Transition(next_state, (Effect("jobs.rule-run.preflight", payload, _token(next_state)),))
 
+
 def _rule_run_history_request(
     state: WorkbenchState,
     draft: RuleRunDraft,
@@ -1179,7 +1180,6 @@ def _rule_run_history_request(
         rule_scope=draft.rule_scope,
         current_rules_fingerprint=rules_content_fingerprint(state.routing_rules),
     )
-
 
 
 def _start_rule_job(state: WorkbenchState, payload: RuleRunEffectRequest) -> Transition:

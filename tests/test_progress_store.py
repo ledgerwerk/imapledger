@@ -319,13 +319,16 @@ def test_message_checks_are_bulk_scoped_and_summaries_derive_outdated(tmp_path) 
     )
     assert tuple(sorted(checks)) == (1, 2, 3, 4)
     assert checks[2].status == "pending"
-    assert store.checks_for_uids(
-        account_key=account_key,
-        source_folder="INBOX",
-        uidvalidity=42,
-        scope_key="rule:invoice",
-        uids=(6,),
-    )[6].uid == 6
+    assert (
+        store.checks_for_uids(
+            account_key=account_key,
+            source_folder="INBOX",
+            uidvalidity=42,
+            scope_key="rule:invoice",
+            uids=(6,),
+        )[6].uid
+        == 6
+    )
 
     summary = store.check_summary(
         account_key=account_key,
@@ -409,13 +412,16 @@ def test_reset_folder_removes_check_history_for_only_that_account_and_folder(tmp
     _begin(store)
 
     assert store.reset_folder(account_key, "INBOX") == 1
-    assert store.checks_for_uids(
-        account_key=account_key,
-        source_folder="INBOX",
-        uidvalidity=42,
-        scope_key="all",
-        uids=(1,),
-    ) == {}
+    assert (
+        store.checks_for_uids(
+            account_key=account_key,
+            source_folder="INBOX",
+            uidvalidity=42,
+            scope_key="all",
+            uids=(1,),
+        )
+        == {}
+    )
     assert 2 in store.checks_for_uids(
         account_key=account_key,
         source_folder="Archive",
@@ -472,13 +478,16 @@ def test_schema_three_migration_imports_latest_trustworthy_results_idempotently(
         assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
 
     reopened = ProgressStore(database)
-    assert reopened.checks_for_uids(
-        account_key=first.account_key,
-        source_folder="INBOX",
-        uidvalidity=42,
-        scope_key="all",
-        uids=(1, 2, 3, 4),
-    ) == checks
+    assert (
+        reopened.checks_for_uids(
+            account_key=first.account_key,
+            source_folder="INBOX",
+            uidvalidity=42,
+            scope_key="all",
+            uids=(1, 2, 3, 4),
+        )
+        == checks
+    )
 
 
 def test_schema_two_progress_database_migrates_action_results_and_counters(tmp_path) -> None:

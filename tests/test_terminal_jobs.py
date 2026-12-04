@@ -377,8 +377,6 @@ def test_rule_run_execution_failure_retains_apply_reconciliation_warning() -> No
     assert "previously confirmed actions may already have completed" in failed.error_detail.lower()
 
 
-
-
 def test_rule_run_completion_reports_message_selection_statistics() -> None:
     report = SimpleNamespace(
         run=object(),
@@ -401,9 +399,8 @@ def test_rule_run_completion_reports_message_selection_statistics() -> None:
 
     completed = reduce_event(state, event)
 
-    assert completed.state.status == (
-        "Rule run completed: INBOX; processed=8 discovered=15 skipped_history=7"
-    )
+    assert completed.state.status == ("Rule run completed: INBOX; processed=8 discovered=15 skipped_history=7")
+
 
 def test_history_retry_targets_the_saved_source_folder_and_only_errors() -> None:
     run = SimpleNamespace(

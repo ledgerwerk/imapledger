@@ -90,7 +90,6 @@ class MessageResult:
     detail: str | None = None
 
 
-
 @dataclass(frozen=True, slots=True)
 class MessageCheck:
     account_key: str
@@ -119,6 +118,7 @@ class MessageCheckSummary:
 
 def check_scope_key(rule_scope: str | None) -> str:
     return "all" if rule_scope is None else f"rule:{rule_scope}"
+
 
 def default_progress_path() -> Path:
     state_home = os.environ.get("XDG_STATE_HOME")

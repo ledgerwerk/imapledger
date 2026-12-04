@@ -122,13 +122,13 @@ def test_rule_run_executes_each_folder_through_the_same_operation(monkeypatch, t
     assert selections == ["pending", "pending"]
 
 
-
 def test_rule_run_retry_errors_maps_to_errors_selection() -> None:
     request = RuleRunRequest(("INBOX",), apply=True, retry_errors=True)
 
     assert request.message_selection == "errors"
     with pytest.raises(ValueError, match="cannot be combined"):
         RuleRunRequest(("INBOX",), apply=True, retry_errors=True, message_selection="all")
+
 
 def test_rule_evaluation_operation_delegates_read_only_evaluation(monkeypatch) -> None:
     message = object()

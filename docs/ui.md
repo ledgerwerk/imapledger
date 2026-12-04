@@ -41,13 +41,13 @@ Use `x` to preview rules on the selected folder and `X` to configure a multi-fol
 The `X` form asks which messages to process, not whether to resume an internal run. The default is `Continue`.
 Use `j` and `k` to move through fields and `h` and `l` to change the selected queue. All queues are available in Preview and Apply.
 
-| Form label | Work queue |
-| --- | --- |
-| `Continue` | Messages with no prior check history. |
-| `Pending actions` | Re-evaluate messages whose Preview found an unapplied action. |
-| `Recheck outdated` | Re-evaluate successful checks made under older rules. |
-| `Retry errors` | Re-evaluate messages whose latest check failed. |
-| `Recheck all` | Deliberately re-evaluate all messages in the selected mailbox range. |
+| Form label         | Work queue                                                           |
+| ------------------ | -------------------------------------------------------------------- |
+| `Continue`         | Messages with no prior check history.                                |
+| `Pending actions`  | Re-evaluate messages whose Preview found an unapplied action.        |
+| `Recheck outdated` | Re-evaluate successful checks made under older rules.                |
+| `Retry errors`     | Re-evaluate messages whose latest check failed.                      |
+| `Recheck all`      | Deliberately re-evaluate all messages in the selected mailbox range. |
 
 The form shows local `Checked`, `Outdated`, `Pending`, and `Errors` counts when available. They are read from the progress database without scanning the mailbox and may include UIDs no longer present on the server. Preview does not mutate mail, but it does update per-message check history. A new execution record does not erase that history.
 

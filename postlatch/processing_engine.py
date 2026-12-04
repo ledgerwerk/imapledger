@@ -98,6 +98,7 @@ class ProcessingReport:
     skipped_history_count: int = 0
     processed_count: int = 0
 
+
 @dataclass(frozen=True, slots=True)
 class _PendingMatcher:
     uid: int
@@ -1071,11 +1072,7 @@ def _is_eligible(
     if selection == "errors":
         return check is not None and check.status == "error"
     if selection == "outdated":
-        return (
-            check is not None
-            and check.status == "checked"
-            and check.rules_fingerprint != current_fingerprint
-        )
+        return check is not None and check.status == "checked" and check.rules_fingerprint != current_fingerprint
     if selection == "all":
         return True
     raise ValueError(f"unsupported message selection: {selection}")
@@ -1112,14 +1109,10 @@ def _message_check_from_result(
         outcome=result.outcome,
         winner_rule_id=plan.winner_rule_id if plan is not None else None,
         configured_action=(
-            plan.configured_action.value
-            if plan is not None and plan.configured_action is not None
-            else None
+            plan.configured_action.value if plan is not None and plan.configured_action is not None else None
         ),
         destination=result.destination,
-        classification_method=(
-            plan.classification_method.value if plan is not None else None
-        ),
+        classification_method=(plan.classification_method.value if plan is not None else None),
         error_code=result.error_code,
         checked_at=checked_at,
     )

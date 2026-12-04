@@ -60,9 +60,7 @@ def rule_run_form_fragments(
         "errors": "error",
         "all": "all",
     }[draft.message_selection]
-    start_value = (
-        "Disabled · select source folders" if not draft.folders else f"Next {limit} {queue} messages"
-    )
+    start_value = "Disabled · select source folders" if not draft.folders else f"Next {limit} {queue} messages"
     fields = (
         ("Source folders", f"{len(draft.folders)} selected · {selected_folders}"),
         ("Mode", "Apply" if draft.apply else "Preview"),

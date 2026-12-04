@@ -25,6 +25,7 @@ class RuleRunHistoryRequest:
     rule_scope: str | None
     current_rules_fingerprint: str
 
+
 RULE_RUN_FIELDS = ("folders", "mode", "limit", "sort", "rule_scope", "messages", "submit")
 RULE_RUN_LIMIT_CHOICES: tuple[int | None, ...] = (10, 50, 100, 500, 1000, None)
 T = TypeVar("T")

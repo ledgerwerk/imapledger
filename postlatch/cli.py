@@ -2077,8 +2077,7 @@ def progress_reset(
         return
     deleted = progress.reset_folder(folder)
     console.print(
-        f"Deleted {deleted} progress run(s) and "
-        f"{check_count} checked-message history record(s) for {folder}.",
+        f"Deleted {deleted} progress run(s) and {check_count} checked-message history record(s) for {folder}.",
         markup=False,
     )
 

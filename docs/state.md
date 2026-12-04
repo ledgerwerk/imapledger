@@ -23,13 +23,13 @@ Progress database schema 4 adds the `message_checks` table. It records that a me
 
 History is keyed by hashed account identity, source folder, UIDVALIDITY, UID, and rule scope. All-rules checks and single-rule checks are isolated. Sort order is not part of the key. The rules fingerprint identifies successful checks made under older rules as outdated without making them part of the default Continue queue.
 
-| Queue | Eligible message history |
-| --- | --- |
-| `continue` | No history row. This is the default. |
-| `pending` | The latest Preview found an action that has not been applied. |
-| `outdated` | A successful check has a different rules fingerprint. |
-| `errors` | The latest check ended in an error. |
-| `all` | Every message in the selected mailbox range, regardless of history. |
+| Queue      | Eligible message history                                            |
+| ---------- | ------------------------------------------------------------------- |
+| `continue` | No history row. This is the default.                                |
+| `pending`  | The latest Preview found an action that has not been applied.       |
+| `outdated` | A successful check has a different rules fingerprint.               |
+| `errors`   | The latest check ended in an error.                                 |
+| `all`      | Every message in the selected mailbox range, regardless of history. |
 
 Previously known UIDs are filtered before body fetch and do not consume `--limit`. The limit counts eligible messages processed. `pending` Apply always fetches and evaluates again under current rules. No serialized Preview plan is reused.
 

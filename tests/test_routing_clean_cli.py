@@ -76,7 +76,6 @@ def test_clean_retry_requires_apply() -> None:
     assert "--retry-errors requires --apply" in result.output
 
 
-
 def test_retry_errors_rejects_conflicting_message_selection() -> None:
     result = CliRunner().invoke(
         cli.app,
@@ -85,6 +84,7 @@ def test_retry_errors_rejects_conflicting_message_selection() -> None:
 
     assert result.exit_code == 2
     assert "cannot be combined" in result.output
+
 
 def test_bare_clean_is_retired_without_connecting(monkeypatch) -> None:
     monkeypatch.setattr(cli, "_resolve_password", lambda _imap: pytest.fail("must not connect"))
@@ -266,7 +266,6 @@ def test_progress_show_errors_and_reset_are_account_scoped(monkeypatch, tmp_path
     assert "1 checked-message history record(s)" in reset.output
     assert store.check_count(account_identity_key(settings), "INBOX") == 0
     assert store.list_runs(account_key=account_identity_key(settings), source_folder="INBOX") == ()
-
 
 
 def test_progress_reset_deletes_check_history_without_runs(monkeypatch, tmp_path) -> None:

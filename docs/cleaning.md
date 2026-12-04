@@ -25,13 +25,13 @@ CLI run summaries distinguish eligible messages processed from UIDs discovered a
 
 Use `--messages` with `rule preview`, `rule apply`, or the deprecated `clean` compatibility command:
 
-| Queue | Meaning |
-| --- | --- |
-| `continue` | Process messages with no history row. This is the default. |
-| `pending` | Re-evaluate messages whose Preview found an action that has not been applied. |
-| `outdated` | Re-evaluate successful checks made under a different rules fingerprint. |
-| `errors` | Retry messages whose latest check ended in an error. |
-| `all` | Deliberately re-evaluate every message in the selected mailbox range. |
+| Queue      | Meaning                                                                       |
+| ---------- | ----------------------------------------------------------------------------- |
+| `continue` | Process messages with no history row. This is the default.                    |
+| `pending`  | Re-evaluate messages whose Preview found an action that has not been applied. |
+| `outdated` | Re-evaluate successful checks made under a different rules fingerprint.       |
+| `errors`   | Retry messages whose latest check ended in an error.                          |
+| `all`      | Deliberately re-evaluate every message in the selected mailbox range.         |
 
 `Continue` skips checked, pending, error, and outdated history. Changed rules do not send every previously checked message back into the normal queue. Select `outdated` explicitly to inspect those messages.
 

@@ -82,6 +82,7 @@ def test_rule_run_draft_cycles_constrained_values_and_builds_domain_request() ->
     assert not preview_errors.apply
     assert preview_errors.message_selection == "errors"
 
+
 def test_rule_run_draft_folder_picker_and_message_selection_validation() -> None:
     draft = RuleRunDraft(folders=("INBOX",), field_index=0).toggle_folder_picker()
     assert draft.folder_picker_open
@@ -94,6 +95,8 @@ def test_rule_run_draft_folder_picker_and_message_selection_validation() -> None
         RuleRunDraft(message_selection="invalid")
     with pytest.raises(ValueError, match="form choices"):
         RuleRunDraft(limit=10.0)
+
+
 def test_rule_run_form_loads_local_history_and_routes_message_selection() -> None:
     state = WorkbenchState(folders=(FolderInfo("INBOX", ".", frozenset(), None, None),))
 
@@ -119,7 +122,6 @@ def test_rule_run_form_loads_local_history_and_routes_message_selection() -> Non
     selected = reduce(focused, "rule-run-form.next-value")
     assert selected.state.overlay.draft.message_selection == "pending"
     assert selected.effects == ()
-
 
 
 def test_multiline_editor_discard_confirmation_can_cancel_or_discard() -> None:

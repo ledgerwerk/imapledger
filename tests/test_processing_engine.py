@@ -317,13 +317,16 @@ def test_preview_persists_history_and_pending_apply_reevaluates(tmp_path, monkey
     assert applied.run.moved_count == 1
     assert applied.run.status == "completed"
     assert store.get_result(applied.run.id, 1).outcome == "moved"
-    assert store.checks_for_uids(
-        account_key=engine.account_key,
-        source_folder="INBOX",
-        uidvalidity=7,
-        scope_key="all",
-        uids=(1,),
-    )[1].status == "checked"
+    assert (
+        store.checks_for_uids(
+            account_key=engine.account_key,
+            source_folder="INBOX",
+            uidvalidity=7,
+            scope_key="all",
+            uids=(1,),
+        )[1].status
+        == "checked"
+    )
 
 
 def test_continue_skips_250_known_uids_and_processes_limit_of_1000_eligible(tmp_path, monkeypatch) -> None:
@@ -379,13 +382,16 @@ def test_continue_skips_errors_and_errors_selection_retries_them(tmp_path, monke
     )
     assert tuple(result.uid for result in retried.messages) == (1,)
     assert retried.messages[0].outcome == "no_match"
-    assert store.checks_for_uids(
-        account_key=engine.account_key,
-        source_folder="INBOX",
-        uidvalidity=7,
-        scope_key="all",
-        uids=(1,),
-    )[1].status == "checked"
+    assert (
+        store.checks_for_uids(
+            account_key=engine.account_key,
+            source_folder="INBOX",
+            uidvalidity=7,
+            scope_key="all",
+            uids=(1,),
+        )[1].status
+        == "checked"
+    )
 
 
 def test_pending_apply_uses_current_rules_not_preview_destination(tmp_path, monkeypatch) -> None:
@@ -479,6 +485,7 @@ def test_outdated_selection_is_explicit_and_all_rechecks_every_message(tmp_path,
     all_messages = engine.run(mailbox, apply=False, sort_direction="oldest", message_selection="all")
     assert tuple(result.uid for result in all_messages.messages) == (10, 11, 12)
 
+
 def test_single_rule_nonmatch_is_checkpointed_without_moving(tmp_path, monkeypatch) -> None:
     _FakeEvaluator.failing_uids = set()
     _FakeEvaluator.matching_uids = {1}
@@ -505,13 +512,16 @@ def test_retry_errors_reuses_run_and_replaces_error_with_confirmed_move(tmp_path
     assert first.run.status == "completed"
     assert first.run.error_count == 1
     assert store.errors(first.run.id)[0].error_code == "RuntimeError"
-    assert store.checks_for_uids(
-        account_key=engine.account_key,
-        source_folder="INBOX",
-        uidvalidity=7,
-        scope_key="all",
-        uids=(1,),
-    )[1].status == "error"
+    assert (
+        store.checks_for_uids(
+            account_key=engine.account_key,
+            source_folder="INBOX",
+            uidvalidity=7,
+            scope_key="all",
+            uids=(1,),
+        )[1].status
+        == "error"
+    )
     assert mailbox.moved == []
 
     _FakeEvaluator.failing_uids = set()
@@ -523,13 +533,16 @@ def test_retry_errors_reuses_run_and_replaces_error_with_confirmed_move(tmp_path
     assert retried.run.status == "completed"
     assert retried.run.error_count == 0
     assert retried.run.moved_count == 1
-    assert store.checks_for_uids(
-        account_key=engine.account_key,
-        source_folder="INBOX",
-        uidvalidity=7,
-        scope_key="all",
-        uids=(1,),
-    )[1].status == "checked"
+    assert (
+        store.checks_for_uids(
+            account_key=engine.account_key,
+            source_folder="INBOX",
+            uidvalidity=7,
+            scope_key="all",
+            uids=(1,),
+        )[1].status
+        == "checked"
+    )
     assert store.get_result(first.run.id, 1).error_code is None
 
 
