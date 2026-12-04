@@ -1,13 +1,21 @@
 from dataclasses import replace
 
 from postlatch.application.folders import FolderCreateRequest, FolderDeleteRequest, FolderRenameRequest
-from postlatch.mail_service import MessageDetail
-from postlatch.mailbox import FolderInfo, MailboxItem
+from postlatch.mail_service import MessageDetail, MessagePage
+from postlatch.mailbox import FolderInfo, MailboxItem, MessageSort
 from postlatch.message import MailMessage, MailSummary
 from postlatch.terminal.effects import EffectEvent
 from postlatch.terminal.reducer import reduce, reduce_event
 from postlatch.terminal.selectors import visible_messages
-from postlatch.terminal.state import MailPanel, MessageRef, MessageSection, PageState, RequestToken, WorkbenchState
+from postlatch.terminal.state import (
+    MailPanel,
+    MessageRef,
+    MessageSection,
+    PageState,
+    RequestToken,
+    WorkbenchState,
+    Workspace,
+)
 
 
 def _summary(uid: int) -> MailSummary:
@@ -487,3 +495,81 @@ def test_folder_mutation_errors_keep_catalog_and_hide_backend_payload() -> None:
         assert error_type in failed.state.status
         assert "RAW_SERVER_DATA" not in failed.state.status
         assert failed.effects == ()
+
+
+def test_message_page_refresh_preserves_status_and_updates_page_in_jobs_workspace() -> None:
+    page = MessagePage(
+        "INBOX",
+        42,
+        50,
+        25,
+        MessageSort.NEWEST,
+        101,
+        (_summary(22), _summary(23)),
+        True,
+        True,
+    )
+    status = "Applied MOVE to INBOX UID 42."
+    state = WorkbenchState(
+        workspace=Workspace.JOBS,
+        connection_status="CONNECTED",
+        account_key="account-hash",
+        selected_folder="INBOX",
+        page=PageState(folder="INBOX", uidvalidity=42, offset=0, limit=25),
+        rows=(_summary(17),),
+        status=status,
+        folder_generation=3,
+    )
+    event = EffectEvent(
+        "mail.refresh_messages",
+        ("INBOX", 25, 50, "newest"),
+        RequestToken(session_generation=0, folder_generation=3),
+        result=page,
+    )
+
+    refreshed = reduce_event(state, event)
+
+    assert refreshed.state.page == PageState(
+        folder="INBOX",
+        uidvalidity=42,
+        offset=50,
+        limit=25,
+        sort="newest",
+        total=101,
+        has_previous=True,
+        has_next=True,
+    )
+    assert refreshed.state.rows == page.items
+    assert refreshed.state.message_index == 0
+    assert refreshed.state.highlighted_message == MessageRef("account-hash", "INBOX", 42, 22)
+    assert refreshed.state.status == status
+    assert refreshed.state.workspace is Workspace.JOBS
+
+
+def test_list_and_silent_message_refreshes_share_stale_generation_protection() -> None:
+    state = WorkbenchState(selected_folder="INBOX", folder_generation=4)
+    page = MessagePage("INBOX", 42, 0, 50, MessageSort.NEWEST, 1, (_summary(1),), False, False)
+
+    for kind in ("mail.list_messages", "mail.refresh_messages"):
+        event = EffectEvent(
+            kind,
+            ("INBOX", 50, 0, "newest"),
+            RequestToken(session_generation=0, folder_generation=3),
+            result=page,
+        )
+        assert reduce_event(state, event).state is state
+
+
+def test_normal_message_page_load_still_sets_user_facing_status() -> None:
+    page = MessagePage("INBOX", 42, 50, 25, MessageSort.NEWEST, 101, (_summary(22),), True, True)
+    state = WorkbenchState(selected_folder="INBOX", folder_generation=3)
+    event = EffectEvent(
+        "mail.list_messages",
+        ("INBOX", 25, 50, "newest"),
+        RequestToken(session_generation=0, folder_generation=3),
+        result=page,
+    )
+
+    loaded = reduce_event(state, event)
+
+    assert loaded.state.status == "INBOX: 1 messages loaded, page 3."

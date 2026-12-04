@@ -119,6 +119,22 @@ def test_processing_mailbox_fetches_only_eligible_bodies_in_batches() -> None:
     ]
 
 
+def test_unknown_charset_in_fetched_batch_does_not_block_following_message() -> None:
+    client = _client((1, 2))
+    client.folders["INBOX"][1] = (
+        b"Content-Type: text/plain; charset=x-does-not-exist\r\nContent-Transfer-Encoding: base64\r\n\r\naGVsbG8=\r\n"
+    )
+
+    with _mailbox(client, fetch_batch_size=10) as mailbox:
+        items = mailbox.fetch_items((1, 2), high_watermark_uid=2)
+
+    assert tuple(item.uid for item in items) == (1, 2)
+    assert items[0].message is not None
+    assert items[0].message.body == "hello"
+    assert items[1].message is not None
+    assert items[1].message.subject == "Message 2"
+
+
 def test_processing_mailbox_skips_oversized_and_disappeared_messages() -> None:
     client = _client((1, 2))
 

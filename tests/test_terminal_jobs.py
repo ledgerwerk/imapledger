@@ -43,6 +43,9 @@ from postlatch.terminal.jobs import (
 from postlatch.terminal.reducer import reduce, reduce_event
 from postlatch.terminal.state import (
     ConfirmOverlay,
+    MailPanel,
+    MessageRef,
+    PageState,
     RequestToken,
     UiMode,
     WorkbenchState,
@@ -400,6 +403,155 @@ def test_rule_run_completion_reports_message_selection_statistics() -> None:
     completed = reduce_event(state, event)
 
     assert completed.state.status == ("Rule run completed: INBOX; processed=8 discovered=15 skipped_history=7")
+    assert completed.effects == ()
+
+
+def _apply_job_fixture(*, apply: bool = True, rule_scope: str | None = "move-to-trash"):
+    request = SimpleNamespace(folders=("INBOX.Junk",), apply=apply, rule_scope=rule_scope)
+    rules = RuleSet(
+        (
+            RoutingRule(
+                "move-to-trash",
+                True,
+                RuleType.HEADER,
+                action=RuleAction.MOVE,
+                destination="INBOX.Trash",
+                match=RuleMatch(subject="spam"),
+            ),
+            RoutingRule(
+                "move-elsewhere",
+                True,
+                RuleType.HEADER,
+                action=RuleAction.MOVE,
+                destination="Other",
+                match=RuleMatch(subject="other"),
+            ),
+        )
+    )
+    job = JobState("job-id", request, status="running")
+    payload = RuleRunEffectRequest("request-id", request, rules, job_id=job.id)
+    ref = MessageRef("account-key", "INBOX.Junk", 7, 42)
+    state = replace(
+        initial_state("CONNECTED", account_key="account-key"),
+        workspace=Workspace.JOBS,
+        mail_panel=MailPanel.DETAIL,
+        folders=(
+            FolderInfo("INBOX.Junk", ".", frozenset(), 20, 2),
+            FolderInfo("INBOX.Trash", ".", frozenset(), 10, 0),
+            FolderInfo("Other", ".", frozenset(), 5, 0),
+        ),
+        selected_folder="INBOX.Junk",
+        page=PageState(folder="INBOX.Junk", uidvalidity=7, offset=25, limit=10, total=20),
+        server_search_query="invoice",
+        opened_message=ref,
+        opened_detail=object(),
+        folder_generation=2,
+        jobs=(job,),
+        jobs_view="detail",
+    )
+    return state, payload
+
+
+def _rule_run_event(state, payload, *, touched_folders, stopped=False, ambiguous=False):
+    report = SimpleNamespace(
+        run=object(),
+        stopped_on_ambiguous_move=ambiguous,
+        stopped_by_user=stopped,
+        processed_count=5,
+        discovered_count=8,
+        skipped_history_count=3,
+    )
+    result = SimpleNamespace(
+        results=(("INBOX.Junk", SimpleNamespace(report=report)),),
+        touched_folders=touched_folders,
+    )
+    return EffectEvent(
+        "jobs.rule-run.execute",
+        payload,
+        RequestToken(session_generation=state.session_generation),
+        result=RuleRunExecutionOutcome("job-id", result),
+    )
+
+
+def test_apply_rule_run_completion_refreshes_exact_folders_and_keeps_jobs_visible() -> None:
+    state, payload = _apply_job_fixture()
+    event = _rule_run_event(state, payload, touched_folders=("INBOX.Junk", "INBOX.Trash"))
+
+    completed = reduce_event(state, event)
+
+    assert completed.state.workspace is Workspace.JOBS
+    assert completed.state.jobs[0].status == "completed"
+    assert completed.state.status.startswith("Rule run completed: INBOX.Junk;")
+    assert [effect.kind for effect in completed.effects] == ["mail.folder_counts", "mail.refresh_messages"]
+    assert completed.effects[0].payload == ("INBOX.Junk", "INBOX.Trash")
+    assert completed.effects[1].payload == ("INBOX.Junk", 10, 25, "newest", "invoice")
+    assert completed.state.folder_generation == state.folder_generation + 1
+    assert completed.state.opened_message is None
+    assert completed.state.opened_detail is None
+    assert completed.state.mail_panel is MailPanel.MESSAGES
+
+
+def test_stopped_and_ambiguous_apply_rule_runs_refresh_mailbox_state() -> None:
+    state, payload = _apply_job_fixture()
+    stopped = reduce_event(
+        state,
+        _rule_run_event(state, payload, touched_folders=(), stopped=True),
+    )
+    assert stopped.state.jobs[0].status == "stopped"
+    assert stopped.state.status.startswith("Rule run stopped:")
+    assert [effect.kind for effect in stopped.effects] == ["mail.folder_counts", "mail.refresh_messages"]
+    assert stopped.effects[0].payload == ("INBOX.Junk",)
+
+    state, payload = _apply_job_fixture()
+    ambiguous = reduce_event(
+        state,
+        _rule_run_event(
+            state,
+            payload,
+            touched_folders=("INBOX.Junk", "INBOX.Trash"),
+            ambiguous=True,
+        ),
+    )
+    assert ambiguous.state.jobs[0].status == "failed"
+    assert "MOVE reconciliation" in ambiguous.state.jobs[0].error_title
+    assert [effect.kind for effect in ambiguous.effects] == ["mail.folder_counts", "mail.refresh_messages"]
+    assert ambiguous.effects[0].payload == ("INBOX.Junk", "INBOX.Trash")
+
+
+def test_apply_rule_run_exception_refreshes_sources_and_scoped_move_destinations() -> None:
+    state, payload = _apply_job_fixture()
+    event = EffectEvent(
+        "jobs.rule-run.execute",
+        payload,
+        RequestToken(session_generation=state.session_generation),
+        error_type="LookupError",
+    )
+
+    failed = reduce_event(state, event)
+
+    assert failed.state.workspace is Workspace.JOBS
+    assert failed.state.jobs[0].status == "failed"
+    assert failed.state.status == "Rule run failed (LookupError)"
+    assert [effect.kind for effect in failed.effects] == ["mail.folder_counts", "mail.refresh_messages"]
+    assert failed.effects[0].payload == ("INBOX.Junk", "INBOX.Trash")
+    assert failed.effects[1].payload == ("INBOX.Junk", 10, 25, "newest", "invoice")
+    assert failed.state.opened_message is None
+    assert failed.state.opened_detail is None
+
+
+def test_preview_rule_run_exception_does_not_refresh_mailbox() -> None:
+    state, payload = _apply_job_fixture(apply=False)
+    event = EffectEvent(
+        "jobs.rule-run.execute",
+        payload,
+        RequestToken(session_generation=state.session_generation),
+        error_type="LookupError",
+    )
+
+    failed = reduce_event(state, event)
+
+    assert failed.state.jobs[0].status == "failed"
+    assert failed.effects == ()
 
 
 def test_history_retry_targets_the_saved_source_folder_and_only_errors() -> None:
@@ -669,3 +821,27 @@ def test_job_result_bridge_publishes_first_row_before_finish_and_preserves_threa
         assert [row[1] for event in events for row in event.result.rows] == list(range(250))
 
     asyncio.run(verify())
+
+
+def test_empty_live_job_results_show_status_aware_messages() -> None:
+    cases = (
+        ("running", "Waiting for per-message results."),
+        ("stop-requested", "Waiting for per-message results."),
+        ("failed", "No per-message results were emitted before the job failed."),
+        ("completed", "No per-message results were emitted for this run."),
+        ("stopped", "No per-message results were emitted for this run."),
+    )
+    for status, expected in cases:
+        job = JobState("job-id", SimpleNamespace(folders=("INBOX",), apply=True), status=status)
+        state = replace(
+            initial_state(),
+            workspace=Workspace.JOBS,
+            jobs_view="detail",
+            jobs=(job,),
+        )
+
+        rendered = "".join(text for _style, text in jobs_rows(state, width=120))
+
+        assert expected in rendered
+        if status not in {"running", "stop-requested"}:
+            assert "Waiting for per-message results." not in rendered

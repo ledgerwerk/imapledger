@@ -333,3 +333,19 @@ def test_html_remote_image_references_are_bounded_deduplicated_and_private_in_re
     assert "token=secret" not in repr(message.as_state())
     assert "token=secret" not in message.body
     assert "data:image" not in repr(message)
+
+
+def test_unknown_declared_charset_falls_back_to_utf8() -> None:
+    raw = b"Content-Type: text/plain; charset=x-does-not-exist\r\nContent-Transfer-Encoding: base64\r\n\r\naGVsbG8=\r\n"
+
+    message = parse_message(40, raw, max_body_chars=100)
+
+    assert message.body == "hello"
+
+
+def test_valid_non_utf8_charset_is_preserved() -> None:
+    raw = b"Content-Type: text/plain; charset=iso-8859-1\r\n\r\n" + "Grüße".encode("iso-8859-1")
+
+    message = parse_message(41, raw, max_body_chars=100)
+
+    assert message.body == "Grüße"

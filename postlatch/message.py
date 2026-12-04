@@ -457,4 +457,7 @@ def _part_text(part: Message) -> str:
         if not isinstance(payload, bytes):
             return ""
         charset = part.get_content_charset() or "utf-8"
-        return payload.decode(charset, errors="replace")
+        try:
+            return payload.decode(charset, errors="replace")
+        except LookupError:
+            return payload.decode("utf-8", errors="replace")

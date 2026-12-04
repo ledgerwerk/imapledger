@@ -4,7 +4,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 from postlatch.mail_service import MessageDetail
-from postlatch.mailbox import MailboxItem
+from postlatch.mailbox import FolderInfo, MailboxItem
 from postlatch.message import MailImage, MailMessage, RemoteImageRef
 from postlatch.routing_actions import RuleAction
 from postlatch.routing_models import (
@@ -30,7 +30,16 @@ from postlatch.terminal.events import (
 )
 from postlatch.terminal.reducer import reduce, reduce_event
 from postlatch.terminal.selectors import apply_unavailable_reason
-from postlatch.terminal.state import ConfirmOverlay, MailPanel, MessageRef, UiMode, WorkbenchState
+from postlatch.terminal.state import (
+    ConfirmOverlay,
+    MailPanel,
+    MessageRef,
+    MessageSection,
+    PageState,
+    RequestToken,
+    UiMode,
+    WorkbenchState,
+)
 
 
 def _image(index: int = 1) -> MailImage:
@@ -426,3 +435,165 @@ def test_apply_eligibility_rejects_stale_targets_and_non_actionable_states() -> 
     assert "no destination" in apply_unavailable_reason(
         _state(evaluation=replace(plan, destination=None), evaluation_ref=_ref())
     )
+
+
+def test_mail_refresh_messages_uses_list_messages_backend_path() -> None:
+    calls: list[tuple[object, ...]] = []
+    page = object()
+
+    class MailService:
+        def list_messages(self, folder, *, limit, offset, sort):
+            calls.append(("list", folder, limit, offset, sort))
+            return page
+
+        def search_messages(self, folder, query, *, limit, offset, sort):
+            calls.append(("search", folder, query, limit, offset, sort))
+            return page
+
+    runtime = object.__new__(TerminalRuntime)
+    runtime.session = SimpleNamespace(mail_service=MailService())
+
+    for kind in ("mail.list_messages", "mail.refresh_messages"):
+        assert runtime._execute_effect(Effect(kind, ("INBOX", 25, 50, "oldest"))) is page
+        assert runtime._execute_effect(Effect(kind, ("INBOX", 25, 50, "oldest", "invoice"))) is page
+
+    assert calls == [
+        ("list", "INBOX", 25, 50, "oldest"),
+        ("search", "INBOX", "invoice", 25, 50, "oldest"),
+        ("list", "INBOX", 25, 50, "oldest"),
+        ("search", "INBOX", "invoice", 25, 50, "oldest"),
+    ]
+
+
+def _action_mail_state(plan: RoutingPlan, ref: MessageRef) -> WorkbenchState:
+    return replace(
+        _state(ref=ref, evaluation=plan, evaluation_ref=ref),
+        folders=(
+            FolderInfo("INBOX", ".", frozenset(), 50, 2),
+            FolderInfo("Junk", ".", frozenset(), 20, 1),
+            FolderInfo("Archive", ".", frozenset(), 10, 0),
+        ),
+        selected_folder="INBOX",
+        page=PageState(folder="INBOX", uidvalidity=42, offset=10, limit=25, total=50),
+        folder_generation=3,
+        message_generation=4,
+        evaluation_generation=5,
+        image_generation=6,
+        image_report=object(),
+        remote_image_report=object(),
+        remote_image_skips=(object(),),
+        images_loaded=1,
+        image_running=True,
+        detail_view=MessageSection.HEADERS,
+        expanded_detail_sections=frozenset({MessageSection.HEADERS}),
+        detail_scroll=9,
+    )
+
+
+def test_single_move_and_delete_refresh_affected_mail_but_keep_does_not() -> None:
+    ref = _ref()
+    cases = (
+        (RuleAction.MOVE, False, "MOVE outcome is uncertain.", ("INBOX", "Junk")),
+        (RuleAction.DELETE, True, "Applied DELETE to INBOX UID 17.", ("INBOX",)),
+        (RuleAction.KEEP, True, "Kept INBOX UID 17.", ()),
+    )
+    for action, applied, status, touched_folders in cases:
+        plan = _plan(action)
+        state = _action_mail_state(plan, ref)
+        started_state = replace(state, action_running=True)
+        request = ApplyRequest(ref, plan, 42)
+        receipt = SimpleNamespace(plan=plan, applied=applied, detail=status)
+        event = EffectEvent(
+            "mail.apply",
+            request,
+            RequestToken(
+                session_generation=0,
+                folder_generation=state.folder_generation,
+                message_generation=started_state.message_generation,
+                evaluation_generation=started_state.evaluation_generation,
+                image_generation=started_state.image_generation,
+            ),
+            ApplyOutcome(ref, receipt),
+        )
+
+        completed = reduce_event(started_state, event)
+
+        assert not completed.state.action_running
+        assert completed.state.status == status
+        if action is RuleAction.KEEP:
+            assert completed.effects == ()
+            assert completed.state.folder_generation == state.folder_generation
+            assert completed.state.opened_detail is state.opened_detail
+            continue
+
+        assert [effect.kind for effect in completed.effects] == ["mail.folder_counts", "mail.refresh_messages"]
+        assert completed.effects[0].payload == touched_folders
+        assert completed.effects[1].payload == ("INBOX", 25, 10, "newest")
+        assert completed.effects[0].token.folder_generation == state.folder_generation + 1
+        assert completed.state.folder_generation == state.folder_generation + 1
+        assert completed.state.mail_panel is MailPanel.MESSAGES
+        assert completed.state.opened_message is None
+        assert completed.state.opened_detail is None
+        assert completed.state.evaluation is None
+        assert completed.state.evaluation_ref is None
+        assert completed.state.image_report is None
+        assert completed.state.remote_image_report is None
+        assert completed.state.remote_image_skips == ()
+        assert completed.state.images_loaded is None
+        assert not completed.state.image_running
+        assert completed.state.message_generation == state.message_generation + 1
+        assert completed.state.evaluation_generation == state.evaluation_generation + 1
+        assert completed.state.image_generation == state.image_generation + 1
+
+
+def test_single_message_refresh_does_not_clear_an_unrelated_open_message() -> None:
+    target_ref = _ref()
+    opened_ref = MessageRef("account-hash", "Archive", 42, 99)
+    plan = _plan(RuleAction.MOVE)
+    opened_detail = _detail(opened_ref)
+    state = replace(
+        _action_mail_state(plan, target_ref),
+        opened_message=opened_ref,
+        opened_detail=opened_detail,
+        evaluation_ref=target_ref,
+        action_running=True,
+    )
+    request = ApplyRequest(target_ref, plan, 42)
+    receipt = SimpleNamespace(plan=plan, applied=True, detail="Applied MOVE.")
+    event = EffectEvent(
+        "mail.apply",
+        request,
+        RequestToken(session_generation=0, folder_generation=state.folder_generation),
+        ApplyOutcome(target_ref, receipt),
+    )
+
+    completed = reduce_event(state, event)
+
+    assert completed.state.opened_message == opened_ref
+    assert completed.state.opened_detail is opened_detail
+    assert completed.state.mail_panel is MailPanel.DETAIL
+    assert completed.state.evaluation is None
+    assert [effect.kind for effect in completed.effects] == ["mail.folder_counts", "mail.refresh_messages"]
+
+
+def test_failed_single_message_move_refreshes_conservatively() -> None:
+    ref = _ref()
+    plan = _plan(RuleAction.MOVE)
+    state = _action_mail_state(plan, ref)
+    started_state = replace(state, action_running=True)
+    request = ApplyRequest(ref, plan, 42)
+    event = EffectEvent(
+        "mail.apply",
+        request,
+        RequestToken(session_generation=0, folder_generation=state.folder_generation),
+        error_type="RuntimeError",
+    )
+
+    failed = reduce_event(started_state, event)
+
+    assert not failed.state.action_running
+    assert failed.state.status == "Message action failed (RuntimeError)."
+    assert [effect.kind for effect in failed.effects] == ["mail.folder_counts", "mail.refresh_messages"]
+    assert failed.effects[0].payload == ("INBOX", "Junk")
+    assert failed.state.opened_message is None
+    assert failed.state.opened_detail is None

@@ -168,7 +168,13 @@ def _detail_rows(state: WorkbenchState, width: int, visible_rows: int) -> list[t
             for row in rows:
                 fragments.append(_live_row(row, width))
         else:
-            fragments.append(("class:muted", "\n Waiting for per-message results.\n"))
+            if item.status in {"running", "stop-requested"}:
+                empty_message = "Waiting for per-message results."
+            elif item.status == "failed":
+                empty_message = "No per-message results were emitted before the job failed."
+            else:
+                empty_message = "No per-message results were emitted for this run."
+            fragments.append(("class:muted", f"\n {empty_message}\n"))
         return fragments
 
     run = item

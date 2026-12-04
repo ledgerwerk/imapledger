@@ -753,7 +753,7 @@ class TerminalRuntime:
             if not folders:
                 return {}
             return self.session.mail_service.refresh_folder_counts(folders)
-        if effect.kind == "mail.list_messages":
+        if effect.kind in {"mail.list_messages", "mail.refresh_messages"}:
             folder, limit, offset, sort, *query = effect.payload
             if query and query[0]:
                 return self.session.mail_service.search_messages(

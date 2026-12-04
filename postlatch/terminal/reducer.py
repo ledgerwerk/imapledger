@@ -5,12 +5,14 @@ from pathlib import Path
 from uuid import uuid4
 
 from ..application.folders import FolderCreateRequest, FolderDeleteRequest, FolderRenameRequest
+from ..mail_service import MessagePage
 from ..mailbox import FolderInfo, UnsafeMailboxOperation
 from ..progress_store import MessageCheckSummary
 from ..routing_actions import RuleAction
 from ..routing_config import render_routing_rules, rules_content_fingerprint
 from ..routing_models import (
     MatcherOrigin,
+    RoutingAction,
     RoutingPlan,
     RoutingRule,
     RuleMatcher,
@@ -173,6 +175,105 @@ def _load_page(
 def _message_page_request(folder: str | None, page: PageState, query: str) -> tuple[object, ...]:
     request = (folder, page.limit, page.offset, page.sort)
     return request + (query,) if query else request
+
+
+def _apply_message_page(state: WorkbenchState, page: MessagePage, *, preserve_status: bool) -> Transition:
+    if page.folder != state.selected_folder:
+        return Transition(state)
+    page_state = PageState(
+        folder=page.folder,
+        uidvalidity=page.uidvalidity,
+        offset=page.offset,
+        limit=page.limit,
+        sort=page.sort.value,
+        total=page.total,
+        has_previous=page.has_previous,
+        has_next=page.has_next,
+    )
+    visible_rows = visible_messages(replace(state, rows=page.items, message_index=0))
+    selected = visible_rows[0] if visible_rows else None
+    highlighted = (
+        MessageRef(state.account_key, page.folder, page.uidvalidity, selected.uid) if selected is not None else None
+    )
+    status = (
+        state.status
+        if preserve_status
+        else f"{page.folder}: {len(page.items)} messages loaded, page {page.offset // page.limit + 1}."
+    )
+    return Transition(
+        replace(
+            state,
+            page=page_state,
+            rows=page.items,
+            message_index=0,
+            highlighted_message=highlighted,
+            status=status,
+        )
+    )
+
+
+def _refresh_mail_after_mutation(
+    state: WorkbenchState,
+    *,
+    touched_folders: tuple[str, ...],
+    close_open_message: bool,
+) -> Transition:
+    folders = tuple(dict.fromkeys(folder.strip() for folder in touched_folders if folder.strip()))
+    next_state = replace(state, folder_generation=state.folder_generation + 1)
+    if close_open_message:
+        next_state = replace(
+            next_state,
+            mail_panel=MailPanel.MESSAGES,
+            highlighted_message=None,
+            opened_message=None,
+            opened_detail=None,
+            evaluation_ref=None,
+            evaluation=None,
+            evaluation_origins=(),
+            evaluation_running=False,
+            evaluation_read_only=False,
+            image_report=None,
+            remote_image_report=None,
+            remote_image_skips=(),
+            images_loaded=None,
+            image_running=False,
+            detail_scroll=0,
+            detail_view=MessageSection.BODY,
+            expanded_detail_sections=frozenset({MessageSection.BODY}),
+            message_generation=next_state.message_generation + 1,
+            evaluation_generation=next_state.evaluation_generation + 1,
+            image_generation=next_state.image_generation + 1,
+        )
+
+    selectable_folders = {folder.name for folder in state.folders if folder.selectable}
+    count_folders = tuple(folder for folder in folders if folder in selectable_folders)
+    effects: list[Effect] = []
+    if count_folders:
+        effects.append(Effect("mail.folder_counts", count_folders, _token(next_state)))
+    if state.selected_folder in folders:
+        effects.append(
+            Effect(
+                "mail.refresh_messages",
+                _message_page_request(state.selected_folder, state.page, state.server_search_query),
+                _token(next_state),
+            )
+        )
+    return Transition(next_state, tuple(effects))
+
+
+def _rule_run_potential_touched_folders(payload: object, request: object) -> tuple[str, ...]:
+    sources = tuple(getattr(request, "folders", ()))
+    touched = list(sources)
+    rules = payload.rules if isinstance(payload, RuleRunEffectRequest) else None
+    rule_scope = getattr(request, "rule_scope", None)
+    if rules is not None:
+        for source in sources:
+            for rule in rules.enabled_rules(source):
+                if rule_scope is not None and rule.id != rule_scope:
+                    continue
+                if rule.action is RuleAction.MOVE and rule.destination:
+                    touched.append(rule.destination)
+    return tuple(dict.fromkeys(touched))
 
 
 def reduce(state: WorkbenchState, action_id: str, value: object = None) -> Transition:
@@ -2536,7 +2637,10 @@ def reduce_event(state: WorkbenchState, event: EffectEvent) -> Transition:
     }:
         if event.token.folder_generation != state.folder_generation:
             return Transition(state)
-    if event.kind == "mail.list_messages" and event.token.folder_generation != state.folder_generation:
+    if (
+        event.kind in {"mail.list_messages", "mail.refresh_messages"}
+        and event.token.folder_generation != state.folder_generation
+    ):
         return Transition(state)
     if event.kind == "mail.get_message":
         if event.token.message_generation != state.message_generation or event.payload != state.opened_message:
@@ -2608,6 +2712,8 @@ def reduce_event(state: WorkbenchState, event: EffectEvent) -> Transition:
             )
         )
     if event.error_type:
+        if event.kind == "mail.refresh_messages":
+            return Transition(state)
         if event.kind == "mail.evaluate":
             return Transition(
                 replace(
@@ -2617,13 +2723,28 @@ def reduce_event(state: WorkbenchState, event: EffectEvent) -> Transition:
                 )
             )
         if event.kind == "mail.apply":
-            return Transition(
-                replace(
-                    state,
-                    action_running=False,
-                    status=f"Message action failed ({event.error_type}).",
+            status = f"Message action failed ({event.error_type})."
+            failed_state = replace(state, action_running=False, status=status)
+            request = event.payload
+            if isinstance(request, ApplyRequest) and request.plan.action in {RoutingAction.MOVE, RoutingAction.DELETE}:
+                touched_folders = (request.ref.folder,)
+                if request.plan.action is RoutingAction.MOVE and request.plan.destination:
+                    touched_folders += (request.plan.destination,)
+                close_open_message = state.opened_message == request.ref
+                if not close_open_message and state.evaluation_ref == request.ref:
+                    failed_state = replace(
+                        failed_state,
+                        evaluation_ref=None,
+                        evaluation=None,
+                        evaluation_origins=(),
+                        evaluation_generation=state.evaluation_generation + 1,
+                    )
+                return _refresh_mail_after_mutation(
+                    failed_state,
+                    touched_folders=touched_folders,
+                    close_open_message=close_open_message,
                 )
-            )
+            return Transition(failed_state)
         if event.kind in {"mail.analyze_images", "mail.analyze_remote_images"}:
             return Transition(
                 replace(
@@ -2897,6 +3018,27 @@ def reduce_event(state: WorkbenchState, event: EffectEvent) -> Transition:
                 if receipt.applied
                 else f"No action was applied to {outcome.ref.folder} UID {outcome.ref.uid}."
             )
+        action = receipt.plan.action
+        if action in {RoutingAction.MOVE, RoutingAction.DELETE}:
+            touched_folders = (outcome.ref.folder,)
+            if action is RoutingAction.MOVE and receipt.plan.destination:
+                touched_folders += (receipt.plan.destination,)
+            close_open_message = state.opened_message == outcome.ref
+            next_state = replace(state, action_running=False, status=status)
+            if not close_open_message and state.evaluation_ref == outcome.ref:
+                next_state = replace(
+                    next_state,
+                    evaluation_ref=None,
+                    evaluation=None,
+                    evaluation_origins=(),
+                    evaluation_generation=state.evaluation_generation + 1,
+                )
+            return _refresh_mail_after_mutation(
+                next_state,
+                touched_folders=touched_folders,
+                close_open_message=close_open_message,
+            )
+
         clear_evaluation = state.evaluation_ref == outcome.ref
         return Transition(
             replace(
@@ -2982,34 +3124,11 @@ def reduce_event(state: WorkbenchState, event: EffectEvent) -> Transition:
             for folder in state.folders
         )
         return Transition(replace(state, folders=folders))
-    if event.kind == "mail.list_messages":
-        page = event.result
-        if page.folder != state.selected_folder:
-            return Transition(state)
-        page_state = PageState(
-            folder=page.folder,
-            uidvalidity=page.uidvalidity,
-            offset=page.offset,
-            limit=page.limit,
-            sort=page.sort.value,
-            total=page.total,
-            has_previous=page.has_previous,
-            has_next=page.has_next,
-        )
-        visible_rows = visible_messages(replace(state, rows=page.items, message_index=0))
-        selected = visible_rows[0] if visible_rows else None
-        highlighted = (
-            MessageRef(state.account_key, page.folder, page.uidvalidity, selected.uid) if selected is not None else None
-        )
-        return Transition(
-            replace(
-                state,
-                page=page_state,
-                rows=page.items,
-                message_index=0,
-                highlighted_message=highlighted,
-                status=f"{page.folder}: {len(page.items)} messages loaded, page {page.offset // page.limit + 1}.",
-            )
+    if event.kind in {"mail.list_messages", "mail.refresh_messages"}:
+        return _apply_message_page(
+            state,
+            event.result,
+            preserve_status=event.kind == "mail.refresh_messages",
         )
     if event.kind == "mail.get_message":
         return Transition(
@@ -3403,13 +3522,22 @@ def _reduce_jobs_event(state: WorkbenchState, event: EffectEvent) -> Transition:
                     else "No actions were applied. Check the connection and rule configuration before retrying."
                 ),
             )
-            return Transition(
-                replace(
-                    state,
-                    jobs=tuple(updated if item.id == job_id else item for item in state.jobs),
-                    status=updated.error_title or "Rule run failed.",
-                )
+            next_state = replace(
+                state,
+                jobs=tuple(updated if item.id == job_id else item for item in state.jobs),
+                status=updated.error_title or "Rule run failed.",
             )
+            if applying:
+                touched_folders = _rule_run_potential_touched_folders(payload, job.request)
+                source_folders = set(getattr(job.request, "folders", ()))
+                opened = state.opened_message
+                close_open_message = opened is not None and opened.folder in source_folders
+                return _refresh_mail_after_mutation(
+                    next_state,
+                    touched_folders=touched_folders,
+                    close_open_message=close_open_message,
+                )
+            return Transition(next_state)
         if event.kind == "jobs.progress.load" and event.payload == state.progress_load_id:
             return Transition(
                 replace(
@@ -3598,13 +3726,24 @@ def _reduce_jobs_event(state: WorkbenchState, event: EffectEvent) -> Transition:
             f"Rule run {status}: {folders}; processed={processed_count} "
             f"discovered={discovered_count} skipped_history={skipped_history_count}"
         )
-        return Transition(
-            replace(
-                state,
-                jobs=tuple(updated if item.id == job.id else item for item in state.jobs),
-                status=message,
-            )
+        next_state = replace(
+            state,
+            jobs=tuple(updated if item.id == job.id else item for item in state.jobs),
+            status=message,
         )
+        if getattr(job.request, "apply", False):
+            touched_folders = tuple(getattr(result, "touched_folders", ()) or ())
+            if not touched_folders:
+                touched_folders = tuple(getattr(job.request, "folders", ()))
+            source_folders = set(getattr(job.request, "folders", ()))
+            opened = state.opened_message
+            close_open_message = opened is not None and opened.folder in source_folders.intersection(touched_folders)
+            return _refresh_mail_after_mutation(
+                next_state,
+                touched_folders=touched_folders,
+                close_open_message=close_open_message,
+            )
+        return Transition(next_state)
 
     if event.kind == "jobs.stop":
         return Transition(state)
