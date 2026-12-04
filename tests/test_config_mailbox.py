@@ -9,7 +9,7 @@ from postlatch.config_mailbox import ConfigStoreMailbox, ConfigStoreOperationErr
 from postlatch.config_snapshot import create_snapshot, serialize_snapshot
 from tests.fakes import ConfigStoreFakeClient, raw_message
 
-STORE_FOLDER = "INBOX.imapledger.Config"
+STORE_FOLDER = "INBOX.postlatch.Config"
 
 
 def _snapshot(tool: str = "xyz", content: bytes = b"value = 1\n"):

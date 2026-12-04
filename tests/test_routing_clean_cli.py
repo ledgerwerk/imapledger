@@ -5,7 +5,7 @@ from typer.testing import CliRunner
 
 from postlatch import cli
 from postlatch.config import ImapSettings, Settings
-from postlatch.progress_store import ProgressStore, account_identity_key
+from postlatch.progress_store import MessageCheck, ProgressStore, account_identity_key
 from postlatch.routing_config import load_routing_rules
 
 
@@ -43,6 +43,8 @@ def test_clean_is_a_deprecated_alias_to_the_shared_rule_run(monkeypatch, tmp_pat
             "invoice",
             "--sort",
             "oldest",
+            "--messages",
+            "pending",
             "--new-run",
             "--progress-db",
             str(tmp_path / "progress.sqlite3"),
@@ -63,6 +65,7 @@ def test_clean_is_a_deprecated_alias_to_the_shared_rule_run(monkeypatch, tmp_pat
     assert options["sort"].value == "oldest"
     assert options["new_run"] is True
     assert options["retry_errors"] is False
+    assert options["message_selection"] == "pending"
     assert options["yes"] is True
 
 
@@ -72,6 +75,16 @@ def test_clean_retry_requires_apply() -> None:
     assert result.exit_code == 2
     assert "--retry-errors requires --apply" in result.output
 
+
+
+def test_retry_errors_rejects_conflicting_message_selection() -> None:
+    result = CliRunner().invoke(
+        cli.app,
+        ["rule", "apply", "INBOX", "--retry-errors", "--messages", "all", "--yes"],
+    )
+
+    assert result.exit_code == 2
+    assert "cannot be combined" in result.output
 
 def test_bare_clean_is_retired_without_connecting(monkeypatch) -> None:
     monkeypatch.setattr(cli, "_resolve_password", lambda _imap: pytest.fail("must not connect"))
@@ -127,6 +140,8 @@ def test_rule_preview_and_apply_dispatch_shared_run_options(monkeypatch, tmp_pat
             "invoice",
             "--sort",
             "newest",
+            "--messages",
+            "outdated",
             "--config",
             str(tmp_path / "config.toml"),
         ],
@@ -144,6 +159,8 @@ def test_rule_preview_and_apply_dispatch_shared_run_options(monkeypatch, tmp_pat
     assert calls[0]["rule_scope"] == "invoice"
     assert calls[0]["sort"].value == "newest"
     assert calls[1]["all_folders"] is True
+    assert calls[0]["message_selection"] == "outdated"
+    assert calls[1]["message_selection"] == "continue"
     assert calls[1]["apply"] is True
     assert calls[1]["retry_errors"] is True
     assert calls[1]["yes"] is True
@@ -197,6 +214,24 @@ def test_progress_show_errors_and_reset_are_account_scoped(monkeypatch, tmp_path
     store = ProgressStore(database)
     run = _create_run(store)
     store.record_result(run.id, uid=9, outcome="error", error_code="RuntimeError")
+    store.upsert_check(
+        MessageCheck(
+            account_key=run.account_key,
+            source_folder="INBOX",
+            uidvalidity=7,
+            uid=10,
+            scope_key="all",
+            rules_fingerprint="fingerprint-a",
+            status="checked",
+            outcome="no_match",
+            winner_rule_id=None,
+            configured_action=None,
+            destination=None,
+            classification_method=None,
+            error_code=None,
+            checked_at="2026-01-01T00:00:00+00:00",
+        )
+    )
     monkeypatch.setattr(cli, "load_settings", lambda _path: settings)
 
     listed = CliRunner().invoke(
@@ -228,4 +263,42 @@ def test_progress_show_errors_and_reset_are_account_scoped(monkeypatch, tmp_path
     )
     assert reset.exit_code == 0
     assert "Deleted 1 progress run(s)" in reset.output
+    assert "1 checked-message history record(s)" in reset.output
+    assert store.check_count(account_identity_key(settings), "INBOX") == 0
     assert store.list_runs(account_key=account_identity_key(settings), source_folder="INBOX") == ()
+
+
+
+def test_progress_reset_deletes_check_history_without_runs(monkeypatch, tmp_path) -> None:
+    settings = _settings()
+    database = tmp_path / "progress.db"
+    store = ProgressStore(database)
+    store.upsert_check(
+        MessageCheck(
+            account_key=account_identity_key(settings),
+            source_folder="INBOX",
+            uidvalidity=7,
+            uid=10,
+            scope_key="all",
+            rules_fingerprint="fingerprint-a",
+            status="checked",
+            outcome="no_match",
+            winner_rule_id=None,
+            configured_action=None,
+            destination=None,
+            classification_method=None,
+            error_code=None,
+            checked_at="2026-01-01T00:00:00+00:00",
+        )
+    )
+    monkeypatch.setattr(cli, "load_settings", lambda _path: settings)
+
+    result = CliRunner().invoke(
+        cli.app,
+        ["progress", "reset", "INBOX", "--progress-db", str(database)],
+        input="y\n",
+    )
+
+    assert result.exit_code == 0
+    assert "Deleted 0 progress run(s)" in result.output
+    assert store.check_count(account_identity_key(settings), "INBOX") == 0

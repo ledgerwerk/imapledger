@@ -4,7 +4,7 @@ from postlatch.application.doctor import DoctorOperation, DoctorRequest
 from postlatch.application.progress import ProgressOperation
 from postlatch.config import ImapSettings, Settings
 from postlatch.preflight import SourcePreflightResult
-from postlatch.progress_store import ProgressStore, account_identity_key
+from postlatch.progress_store import MessageCheck, ProgressStore, account_identity_key
 
 
 def _settings() -> Settings:
@@ -25,6 +25,24 @@ def test_progress_operation_queries_errors_and_resets_exact_folder(tmp_path) -> 
         sort_direction="oldest",
     )
     store.record_result(run.id, uid=9, outcome="error", error_code="RuntimeError")
+    store.upsert_check(
+        MessageCheck(
+            account_key=run.account_key,
+            source_folder="INBOX",
+            uidvalidity=42,
+            uid=11,
+            scope_key="all",
+            rules_fingerprint="fingerprint-a",
+            status="checked",
+            outcome="no_match",
+            winner_rule_id=None,
+            configured_action=None,
+            destination=None,
+            classification_method=None,
+            error_code=None,
+            checked_at="2026-01-01T00:00:00+00:00",
+        )
+    )
     store.record_result(run.id, uid=10, outcome="no_match")
     operation = ProgressOperation(settings, store.path)
 
@@ -35,9 +53,12 @@ def test_progress_operation_queries_errors_and_resets_exact_folder(tmp_path) -> 
     assert operation.errors(run.id)[0].uid == 9
     assert operation.results(run.id, limit=1, offset=1)[0].uid == 10
     assert operation.result_count(run.id) == 2
+    assert operation.check_count("INBOX") == 1
+    assert operation.check_summary("INBOX", current_rules_fingerprint="fingerprint-a").checked == 1
     assert operation.error_result_count(run.id) == 1
     assert operation.reset_folder("INBOX") == 1
     assert operation.list_runs(folder="INBOX") == ()
+    assert operation.check_count("INBOX") == 0
 
 
 def test_doctor_operation_delegates_read_only_preflight(monkeypatch) -> None:

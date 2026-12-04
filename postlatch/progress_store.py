@@ -19,6 +19,10 @@ from .routing_actions import RuleAction
 
 RunMode = Literal["full", "single-rule"]
 SortDirection = Literal["oldest", "newest"]
+
+
+CheckStatus = Literal["checked", "pending", "error"]
+
 _RESULT_OUTCOMES = {
     "match",
     "no_match",
@@ -85,6 +89,36 @@ class MessageResult:
     configured_action: RuleAction | None = None
     detail: str | None = None
 
+
+
+@dataclass(frozen=True, slots=True)
+class MessageCheck:
+    account_key: str
+    source_folder: str
+    uidvalidity: int
+    uid: int
+    scope_key: str
+    rules_fingerprint: str
+    status: CheckStatus
+    outcome: str
+    winner_rule_id: str | None
+    configured_action: str | None
+    destination: str | None
+    classification_method: str | None
+    error_code: str | None
+    checked_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class MessageCheckSummary:
+    checked: int
+    pending: int
+    errors: int
+    outdated: int
+
+
+def check_scope_key(rule_scope: str | None) -> str:
+    return "all" if rule_scope is None else f"rule:{rule_scope}"
 
 def default_progress_path() -> Path:
     state_home = os.environ.get("XDG_STATE_HOME")
@@ -244,6 +278,135 @@ class ProgressStore:
                 (*values, limit),
             ).fetchall()
         return tuple(_run_from_row(row) for row in rows)
+
+    def checks_for_uids(
+        self,
+        *,
+        account_key: str,
+        source_folder: str,
+        uidvalidity: int,
+        scope_key: str,
+        uids: tuple[int, ...],
+    ) -> dict[int, MessageCheck]:
+        _validate_check_identity(
+            account_key=account_key,
+            source_folder=source_folder,
+            uidvalidity=uidvalidity,
+            scope_key=scope_key,
+        )
+        if any(isinstance(uid, bool) or not isinstance(uid, int) or uid < 1 for uid in uids):
+            raise ProgressStoreError("message UIDs must be positive integers")
+        checks: dict[int, MessageCheck] = {}
+        for start in range(0, len(uids), 900):
+            batch = uids[start : start + 900]
+            if not batch:
+                continue
+            placeholders = ", ".join("?" for _ in batch)
+            with self._connection() as connection:
+                rows = connection.execute(
+                    f"""SELECT * FROM message_checks
+                    WHERE account_key = ? AND source_folder = ? AND uidvalidity = ?
+                      AND scope_key = ? AND uid IN ({placeholders})""",
+                    (account_key, source_folder, uidvalidity, scope_key, *batch),
+                ).fetchall()
+            checks.update((row["uid"], _check_from_row(row)) for row in rows)
+        return checks
+
+    def upsert_check(self, check: MessageCheck) -> None:
+        self.upsert_checks((check,))
+
+    def upsert_checks(self, checks: tuple[MessageCheck, ...]) -> None:
+        if not checks:
+            return
+        for check in checks:
+            _validate_message_check(check)
+        with self._transaction() as connection:
+            connection.executemany(
+                """INSERT INTO message_checks (
+                    account_key, source_folder, uidvalidity, uid, scope_key,
+                    rules_fingerprint, status, outcome, winner_rule_id, configured_action,
+                    destination, classification_method, error_code, checked_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(account_key, source_folder, uidvalidity, uid, scope_key) DO UPDATE SET
+                    rules_fingerprint = excluded.rules_fingerprint,
+                    status = excluded.status,
+                    outcome = excluded.outcome,
+                    winner_rule_id = excluded.winner_rule_id,
+                    configured_action = excluded.configured_action,
+                    destination = excluded.destination,
+                    classification_method = excluded.classification_method,
+                    error_code = excluded.error_code,
+                    checked_at = excluded.checked_at""",
+                tuple(_message_check_values(check) for check in checks),
+            )
+
+    def check_summary(
+        self,
+        *,
+        account_key: str,
+        source_folder: str,
+        uidvalidity: int | None,
+        scope_key: str,
+        current_rules_fingerprint: str,
+    ) -> MessageCheckSummary:
+        _validate_check_identity(
+            account_key=account_key,
+            source_folder=source_folder,
+            uidvalidity=uidvalidity,
+            scope_key=scope_key,
+        )
+        if not isinstance(current_rules_fingerprint, str) or not current_rules_fingerprint:
+            raise ProgressStoreError("rules fingerprint must be non-empty")
+        with self._connection() as connection:
+            if uidvalidity is None:
+                latest = connection.execute(
+                    """SELECT uidvalidity FROM message_checks
+                    WHERE account_key = ? AND source_folder = ? AND scope_key = ?
+                    ORDER BY checked_at DESC LIMIT 1""",
+                    (account_key, source_folder, scope_key),
+                ).fetchone()
+                if latest is None:
+                    return MessageCheckSummary(checked=0, pending=0, errors=0, outdated=0)
+                uidvalidity = latest["uidvalidity"]
+            counts = connection.execute(
+                """SELECT
+                    COALESCE(SUM(status = 'checked' AND rules_fingerprint = ?), 0) AS checked,
+                    COALESCE(SUM(status = 'pending'), 0) AS pending,
+                    COALESCE(SUM(status = 'error'), 0) AS errors,
+                    COALESCE(SUM(status = 'checked' AND rules_fingerprint != ?), 0) AS outdated
+                FROM message_checks
+                WHERE account_key = ? AND source_folder = ? AND uidvalidity = ? AND scope_key = ?""",
+                (
+                    current_rules_fingerprint,
+                    current_rules_fingerprint,
+                    account_key,
+                    source_folder,
+                    uidvalidity,
+                    scope_key,
+                ),
+            ).fetchone()
+        assert counts is not None
+        return MessageCheckSummary(
+            checked=counts["checked"],
+            pending=counts["pending"],
+            errors=counts["errors"],
+            outdated=counts["outdated"],
+        )
+
+    def check_count(self, account_key: str, source_folder: str) -> int:
+        _validate_check_identity(
+            account_key=account_key,
+            source_folder=source_folder,
+            uidvalidity=None,
+            scope_key="all",
+        )
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT COUNT(*) FROM message_checks WHERE account_key = ? AND source_folder = ?",
+                (account_key, source_folder),
+            ).fetchone()
+        assert row is not None
+        return int(row[0])
 
     def record_result(
         self,
@@ -502,13 +665,17 @@ class ProgressStore:
                 "DELETE FROM runs WHERE account_key = ? AND source_folder = ?",
                 (account_key, source_folder),
             )
+            connection.execute(
+                "DELETE FROM message_checks WHERE account_key = ? AND source_folder = ?",
+                (account_key, source_folder),
+            )
             return cursor.rowcount
 
     def _initialize(self) -> None:
         connection = self._connect()
         try:
             version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if version > 3:
+            if version > 4:
                 raise ProgressStoreError(f"unsupported progress database version: {version}")
             connection.execute("PRAGMA journal_mode = WAL")
             connection.executescript(
@@ -608,7 +775,65 @@ class ProgressStore:
                         error_count = (SELECT COUNT(*) FROM message_results r
                             WHERE r.run_id = runs.id AND r.outcome IN ('error', 'blocked'))"""
                 )
-            connection.execute("PRAGMA user_version = 3")
+            connection.executescript(
+                """CREATE TABLE IF NOT EXISTS message_checks (
+                    account_key TEXT NOT NULL,
+                    source_folder TEXT NOT NULL,
+                    uidvalidity INTEGER NOT NULL,
+                    uid INTEGER NOT NULL,
+                    scope_key TEXT NOT NULL,
+                    rules_fingerprint TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    outcome TEXT NOT NULL,
+                    winner_rule_id TEXT,
+                    configured_action TEXT,
+                    destination TEXT,
+                    classification_method TEXT,
+                    error_code TEXT,
+                    checked_at TEXT NOT NULL,
+                    PRIMARY KEY (account_key, source_folder, uidvalidity, uid, scope_key)
+                );
+                CREATE INDEX IF NOT EXISTS message_checks_folder_idx
+                    ON message_checks(account_key, source_folder, uidvalidity, scope_key, uid);
+                CREATE INDEX IF NOT EXISTS message_checks_status_idx
+                    ON message_checks(account_key, source_folder, uidvalidity, scope_key, status);"""
+            )
+            if version < 4:
+                connection.execute(
+                    """WITH ranked AS (
+                        SELECT
+                            runs.account_key,
+                            runs.source_folder,
+                            runs.uidvalidity,
+                            message_results.uid,
+                            CASE WHEN runs.rule_scope IS NULL THEN 'all'
+                                 ELSE 'rule:' || runs.rule_scope END AS scope_key,
+                            runs.rules_fingerprint,
+                            message_results.outcome,
+                            message_results.winner_rule_id,
+                            message_results.configured_action,
+                            message_results.destination,
+                            message_results.processed_at,
+                            ROW_NUMBER() OVER (
+                                PARTITION BY runs.account_key, runs.source_folder, runs.uidvalidity,
+                                             message_results.uid, runs.rule_scope
+                                ORDER BY message_results.processed_at DESC, message_results.run_id DESC
+                            ) AS row_number
+                        FROM message_results
+                        JOIN runs ON runs.id = message_results.run_id
+                        WHERE message_results.outcome IN ('no_match', 'kept', 'already_there')
+                    )
+                    INSERT OR REPLACE INTO message_checks (
+                        account_key, source_folder, uidvalidity, uid, scope_key,
+                        rules_fingerprint, status, outcome, winner_rule_id, configured_action,
+                        destination, classification_method, error_code, checked_at
+                    )
+                    SELECT account_key, source_folder, uidvalidity, uid, scope_key,
+                           rules_fingerprint, 'checked', outcome, winner_rule_id, configured_action,
+                           destination, NULL, NULL, processed_at
+                    FROM ranked WHERE row_number = 1"""
+                )
+            connection.execute("PRAGMA user_version = 4")
             connection.commit()
         finally:
             connection.close()
@@ -640,6 +865,93 @@ class ProgressStore:
             raise
         finally:
             connection.close()
+
+
+def _validate_check_identity(
+    *,
+    account_key: str,
+    source_folder: str,
+    uidvalidity: int | None,
+    scope_key: str,
+) -> None:
+    if not isinstance(account_key, str) or not account_key:
+        raise ProgressStoreError("account key must be non-empty")
+    if not isinstance(source_folder, str) or not source_folder.strip():
+        raise ProgressStoreError("source folder must be non-empty")
+    if uidvalidity is not None and (
+        isinstance(uidvalidity, bool) or not isinstance(uidvalidity, int) or uidvalidity < 1
+    ):
+        raise ProgressStoreError("UIDVALIDITY must be a positive integer")
+    if not isinstance(scope_key, str) or not scope_key:
+        raise ProgressStoreError("check scope key must be non-empty")
+
+
+def _validate_message_check(check: MessageCheck) -> None:
+    if not isinstance(check, MessageCheck):
+        raise ProgressStoreError("message check must be a MessageCheck")
+    _validate_check_identity(
+        account_key=check.account_key,
+        source_folder=check.source_folder,
+        uidvalidity=check.uidvalidity,
+        scope_key=check.scope_key,
+    )
+    if isinstance(check.uid, bool) or not isinstance(check.uid, int) or check.uid < 1:
+        raise ProgressStoreError("message UID must be a positive integer")
+    if not isinstance(check.rules_fingerprint, str) or not check.rules_fingerprint:
+        raise ProgressStoreError("rules fingerprint must be non-empty")
+    if check.status not in {"checked", "pending", "error"}:
+        raise ProgressStoreError("check status must be checked, pending, or error")
+    if not isinstance(check.outcome, str) or not check.outcome or len(check.outcome) > 100:
+        raise ProgressStoreError("check outcome must be a short non-empty identifier")
+    if check.configured_action is not None:
+        try:
+            RuleAction(check.configured_action)
+        except (TypeError, ValueError) as exc:
+            raise ProgressStoreError("configured action must be move, delete, or keep") from exc
+    if check.error_code is not None and (
+        not isinstance(check.error_code, str) or _ERROR_CODE.fullmatch(check.error_code) is None
+    ):
+        raise ProgressStoreError("error code must be a short identifier, not an exception message")
+    if not isinstance(check.checked_at, str) or not check.checked_at:
+        raise ProgressStoreError("check timestamp must be non-empty")
+
+
+def _message_check_values(check: MessageCheck) -> tuple[object, ...]:
+    return (
+        check.account_key,
+        check.source_folder,
+        check.uidvalidity,
+        check.uid,
+        check.scope_key,
+        check.rules_fingerprint,
+        check.status,
+        check.outcome,
+        check.winner_rule_id,
+        RuleAction(check.configured_action).value if check.configured_action is not None else None,
+        check.destination,
+        check.classification_method,
+        check.error_code,
+        check.checked_at,
+    )
+
+
+def _check_from_row(row: sqlite3.Row) -> MessageCheck:
+    return MessageCheck(
+        account_key=row["account_key"],
+        source_folder=row["source_folder"],
+        uidvalidity=row["uidvalidity"],
+        uid=row["uid"],
+        scope_key=row["scope_key"],
+        rules_fingerprint=row["rules_fingerprint"],
+        status=row["status"],
+        outcome=row["outcome"],
+        winner_rule_id=row["winner_rule_id"],
+        configured_action=row["configured_action"],
+        destination=row["destination"],
+        classification_method=row["classification_method"],
+        error_code=row["error_code"],
+        checked_at=row["checked_at"],
+    )
 
 
 def _validate_run_identity(

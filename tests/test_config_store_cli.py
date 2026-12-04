@@ -17,7 +17,7 @@ from postlatch.routing_models import RuleMatch as RoutingRuleMatch
 from postlatch.routing_models import RuleSet as RoutingRuleSet
 from tests.fakes import ConfigStoreFakeClient
 
-STORE_FOLDER = "INBOX.imapledger.Config"
+STORE_FOLDER = "INBOX.postlatch.Config"
 
 
 def _write_config(path: Path, *, store_folder: str = STORE_FOLDER, with_store: bool = True) -> None:
@@ -63,7 +63,7 @@ def test_config_commands_list_push_versions_and_cat_without_spam_settings(monkey
     pushed = runner.invoke(cli.app, ["config", "push", "XYZ", str(local), "--config", str(config)])
     assert pushed.exit_code == 0, pushed.output
     assert "tool: xyz" in pushed.output
-    assert "imap folder: INBOX.imapledger.Config" in pushed.output
+    assert "imap folder: INBOX.postlatch.Config" in pushed.output
     assert "pushed:" in pushed.output
     assert len(fake.appends) == 1
     assert len(resolved) == 1

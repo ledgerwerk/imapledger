@@ -257,33 +257,33 @@ def parse_snapshot_metadata(
 ) -> ConfigSnapshotMeta:
     message = BytesParser(policy=default).parsebytes(source) if isinstance(source, bytes) else source
 
-    def required(name: str) -> str:
-        if name.startswith("X-Imapledger-"):
-            field = name.removeprefix("X-Imapledger-")
-            value = snapshot_header(message, field)
-            if value is None:
-                raise ConfigSnapshotIntegrityError(
-                    f"snapshot must contain exactly one {CONFIG_SNAPSHOT_HEADER_PREFIX}-{field} header"
-                )
-            return value
+    def required_header(name: str) -> str:
         values = message.get_all(name, [])
         if len(values) != 1:
             raise ConfigSnapshotIntegrityError(f"snapshot must contain exactly one {name} header")
         return str(values[0])
 
-    if required("X-Imapledger-Kind") != "config-snapshot":
+    def required_snapshot_field(field: str) -> str:
+        value = snapshot_header(message, field)
+        if value is None:
+            raise ConfigSnapshotIntegrityError(
+                f"snapshot must contain exactly one {CONFIG_SNAPSHOT_HEADER_PREFIX}-{field} header"
+            )
+        return value
+
+    if required_snapshot_field("Kind") != "config-snapshot":
         raise ConfigSnapshotIntegrityError("message is not a Postlatch config snapshot")
     try:
-        schema = int(required("X-Imapledger-Schema"))
+        schema = int(required_snapshot_field("Schema"))
     except ValueError as exc:
         raise ConfigSnapshotIntegrityError("snapshot schema is invalid") from exc
     if schema != SCHEMA_VERSION:
         raise ConfigSnapshotIntegrityError(f"unsupported config snapshot schema: {schema}")
-    tool_header = required("X-Imapledger-Tool")
+    tool_header = required_snapshot_field("Tool")
     tool = normalize_tool_name(tool_header)
     if tool != tool_header:
         raise ConfigSnapshotIntegrityError("snapshot tool header is not normalized")
-    version_id = required("X-Imapledger-Version")
+    version_id = required_snapshot_field("Version")
     version_match = _VERSION_PATTERN.fullmatch(version_id)
     if version_match is None:
         raise ConfigSnapshotIntegrityError("snapshot version ID is invalid")
@@ -291,24 +291,24 @@ def parse_snapshot_metadata(
         created_at = datetime.strptime(version_match.group(1), "%Y%m%dT%H%M%S.%fZ").replace(tzinfo=timezone.utc)
     except ValueError as exc:
         raise ConfigSnapshotIntegrityError("snapshot timestamp is invalid") from exc
-    parents_header = required("X-Imapledger-Parents")
+    parents_header = required_snapshot_field("Parents")
     parents = tuple(parent.strip() for parent in parents_header.split(",") if parent.strip())
     if any(_VERSION_PATTERN.fullmatch(parent) is None for parent in parents):
         raise ConfigSnapshotIntegrityError("snapshot parent version ID is invalid")
     if len(set(parents)) != len(parents):
         raise ConfigSnapshotIntegrityError("snapshot parent version IDs contain duplicates")
-    digest = required("X-Imapledger-Content-SHA256")
+    digest = required_snapshot_field("Content-SHA256")
     if not _SHA256_PATTERN.fullmatch(digest):
         raise ConfigSnapshotIntegrityError("snapshot content SHA-256 is invalid")
     try:
-        size_bytes = int(required("X-Imapledger-Size"))
+        size_bytes = int(required_snapshot_field("Size"))
     except ValueError as exc:
         raise ConfigSnapshotIntegrityError("snapshot size is invalid") from exc
     if size_bytes < 0:
         raise ConfigSnapshotIntegrityError("snapshot size is invalid")
-    default_path = required("X-Imapledger-Default-Path")
+    default_path = required_snapshot_field("Default-Path")
     _validate_default_path(default_path)
-    filename = required("X-Imapledger-Filename")
+    filename = required_snapshot_field("Filename")
     _validate_filename(filename)
     meta = ConfigSnapshotMeta(
         tool=tool,
@@ -325,7 +325,7 @@ def parse_snapshot_metadata(
         message_id=str(message.get("Message-ID")) if message.get("Message-ID") else None,
     )
     _validate_metadata(meta)
-    date_value = required("Date")
+    date_value = required_header("Date")
     try:
         if parsedate_to_datetime(date_value) is None:
             raise ValueError("invalid date")

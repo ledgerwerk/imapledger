@@ -1,9 +1,16 @@
 import pytest
 
 from postlatch.mailbox import FolderInfo
+from postlatch.progress_store import MessageCheckSummary
 from postlatch.terminal.components.editor import editor_prompt
-from postlatch.terminal.reducer import reduce
-from postlatch.terminal.rule_run_form import RULE_RUN_LIMIT_CHOICES, RuleRunDraft
+from postlatch.terminal.effects import EffectEvent
+from postlatch.terminal.reducer import reduce, reduce_event
+from postlatch.terminal.rule_run_form import (
+    RULE_RUN_FIELDS,
+    RULE_RUN_LIMIT_CHOICES,
+    RULE_RUN_MESSAGE_SELECTIONS,
+    RuleRunDraft,
+)
 from postlatch.terminal.state import ConfirmOverlay, EditorOverlay, UiMode, WorkbenchState, Workspace
 
 
@@ -42,8 +49,10 @@ def test_rule_run_draft_cycles_constrained_values_and_builds_domain_request() ->
     draft = RuleRunDraft(folders=("INBOX",))
     assert draft.limit == 10
     assert draft.sort == "oldest"
-    assert draft.progress_mode == "resume"
+    assert draft.message_selection == "continue"
     assert draft.to_request().folders == ("INBOX",)
+    assert draft.to_request().message_selection == "continue"
+    assert RULE_RUN_FIELDS == ("folders", "mode", "limit", "sort", "rule_scope", "messages", "submit")
 
     limit_draft = draft.move_field(2).cycle_value(1)
     assert limit_draft.limit == 50
@@ -55,22 +64,25 @@ def test_rule_run_draft_cycles_constrained_values_and_builds_domain_request() ->
     scope_draft = draft.move_field(4).cycle_value(1, rule_ids=("invoice", "receipt"))
     assert scope_draft.rule_scope == "invoice"
 
-    preview_progress = draft.move_field(5).cycle_value(1).cycle_value(1)
-    assert preview_progress.progress_mode == "resume"
+    selection_draft = draft.move_field(5)
+    for selection in ("pending", "outdated", "errors", "all", "continue"):
+        selection_draft = selection_draft.cycle_value(1)
+        assert selection_draft.message_selection == selection
+    assert RULE_RUN_MESSAGE_SELECTIONS == ("continue", "pending", "outdated", "errors", "all")
+
     apply_mode = draft.move_field(1).cycle_value(1)
-    retry_mode = apply_mode.move_field(4).cycle_value(2)
-    request = retry_mode.to_request()
+    apply_outdated = apply_mode.move_field(4).cycle_value(2)
+    request = apply_outdated.to_request()
     assert request.apply
-    assert request.retry_errors
+    assert request.message_selection == "outdated"
     assert not request.new_run
+    assert not request.retry_errors
 
-    preview_mode = retry_mode.move_field(-4).cycle_value(1)
-    assert not preview_mode.apply
-    assert preview_mode.progress_mode == "resume"
-    assert not preview_mode.to_request().retry_errors
+    preview_errors = RuleRunDraft(folders=("INBOX",), message_selection="errors").to_request()
+    assert not preview_errors.apply
+    assert preview_errors.message_selection == "errors"
 
-
-def test_rule_run_draft_folder_picker_and_retry_constraints() -> None:
+def test_rule_run_draft_folder_picker_and_message_selection_validation() -> None:
     draft = RuleRunDraft(folders=("INBOX",), field_index=0).toggle_folder_picker()
     assert draft.folder_picker_open
     draft = draft.move_folder(1, ("INBOX", "Archive"))
@@ -78,10 +90,36 @@ def test_rule_run_draft_folder_picker_and_retry_constraints() -> None:
     assert selected.folders == ("INBOX", "Archive")
     assert selected.move_field(-1).field_index == 6
 
-    with pytest.raises(ValueError, match="retry errors requires apply mode"):
-        RuleRunDraft(progress_mode="retry-errors")
+    with pytest.raises(ValueError, match="unsupported rule-run message selection"):
+        RuleRunDraft(message_selection="invalid")
     with pytest.raises(ValueError, match="form choices"):
         RuleRunDraft(limit=10.0)
+def test_rule_run_form_loads_local_history_and_routes_message_selection() -> None:
+    state = WorkbenchState(folders=(FolderInfo("INBOX", ".", frozenset(), None, None),))
+
+    opened = reduce(state, "mail.rule-run")
+    assert opened.effects[0].kind == "jobs.rule-run.history"
+    overlay = opened.state.overlay
+    assert overlay is not None
+    assert overlay.draft.message_selection == "continue"
+    assert overlay.history_loading
+
+    summary = MessageCheckSummary(checked=12, pending=3, errors=2, outdated=4)
+    effect = opened.effects[0]
+    loaded = reduce_event(
+        opened.state,
+        EffectEvent(effect.kind, effect.payload, effect.token, result=summary),
+    )
+    assert loaded.state.overlay.history_summary == summary
+    assert not loaded.state.overlay.history_loading
+
+    focused = loaded.state
+    for _ in range(5):
+        focused = reduce(focused, "rule-run-form.next-field").state
+    selected = reduce(focused, "rule-run-form.next-value")
+    assert selected.state.overlay.draft.message_selection == "pending"
+    assert selected.effects == ()
+
 
 
 def test_multiline_editor_discard_confirmation_can_cancel_or_discard() -> None:

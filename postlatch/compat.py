@@ -2,9 +2,14 @@
 
 import sys
 
+from .identity import CLI_NAME, LEGACY_CLI_NAME
+
 
 def legacy_main() -> None:
-    print("warning: 'imapledger' was renamed to 'postlatch'; use 'postlatch' instead.", file=sys.stderr)
+    print(
+        f"warning: '{LEGACY_CLI_NAME}' was renamed to '{CLI_NAME}'; use '{CLI_NAME}' instead.",
+        file=sys.stderr,
+    )
     from .cli import app
 
     app()

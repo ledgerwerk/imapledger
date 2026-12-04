@@ -25,7 +25,7 @@ from postlatch.config_mailbox import ConfigStoreMailbox
 from postlatch.config_snapshot import create_snapshot, serialize_snapshot
 from tests.fakes import ConfigStoreFakeClient
 
-STORE_FOLDER = "INBOX.imapledger.Config"
+STORE_FOLDER = "INBOX.postlatch.Config"
 HOME = Path("/tmp/postlatch-test-home")
 
 

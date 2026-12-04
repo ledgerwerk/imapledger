@@ -7,7 +7,7 @@ from pathlib import Path
 from ..config import Settings
 from ..learning_store import default_learning_path
 from ..mailbox import MailboxError, ProcessingMailbox
-from ..processing_engine import ProcessedMessage, ProcessingEngine, ProcessingReport
+from ..processing_engine import MessageSelection, ProcessedMessage, ProcessingEngine, ProcessingReport
 from ..progress_store import ProgressRun, ProgressStore, SortDirection, default_progress_path
 from ..routing_actions import RuleAction
 from ..routing_models import RoutingModelError, RuleSet
@@ -25,6 +25,7 @@ class CleanRequest:
     progress_db: Path = field(default_factory=default_progress_path)
     learning_db: Path = field(default_factory=default_learning_path)
     allow_delete: bool = False
+    message_selection: MessageSelection = "continue"
 
     def __post_init__(self) -> None:
         if not isinstance(self.folder, str) or not self.folder.strip():
@@ -43,6 +44,12 @@ class CleanRequest:
             raise ValueError("message limit must be a positive integer")
         if self.sort not in {"oldest", "newest"}:
             raise ValueError("sort direction must be oldest or newest")
+        if self.message_selection not in ("continue", "pending", "outdated", "errors", "all"):
+            raise ValueError(f"unsupported message selection: {self.message_selection}")
+        if self.retry_errors and self.message_selection not in {"continue", "errors"}:
+            raise ValueError("--retry-errors cannot be combined with this --messages selection")
+        if self.retry_errors and self.message_selection == "continue":
+            object.__setattr__(self, "message_selection", "errors")
         if self.new_run and self.retry_errors:
             raise ValueError("--new-run cannot be combined with --retry-errors")
         if self.retry_errors and not self.apply:
@@ -154,6 +161,7 @@ class CleanOperation:
                     sort_direction=request.sort,
                     new_run=request.new_run,
                     retry_errors=request.retry_errors,
+                    message_selection=request.message_selection,
                     on_result=on_result,
                     should_stop=should_stop,
                 )

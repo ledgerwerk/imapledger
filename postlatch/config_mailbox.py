@@ -20,6 +20,18 @@ from .config_snapshot import (
 )
 from .identity import CONFIG_SNAPSHOT_HEADER_PREFIX, LEGACY_CONFIG_SNAPSHOT_HEADER_PREFIX
 
+_METADATA_FIELD_NAMES = (
+    "Kind",
+    "Schema",
+    "Tool",
+    "Version",
+    "Parents",
+    "Content-SHA256",
+    "Size",
+    "Default-Path",
+    "Filename",
+)
+
 
 class _ConfigStoreClient(Protocol):
     def login(self, username: str, password: str) -> Any: ...
@@ -67,12 +79,12 @@ class ConfigStoreMailbox:
     """IMAP transport permanently scoped to one configured config-store folder."""
 
     _METADATA_FIELDS = (
-        "X-Postlatch-Kind X-Postlatch-Schema X-Postlatch-Tool X-Postlatch-Version "
-        "X-Postlatch-Parents X-Postlatch-Content-SHA256 X-Postlatch-Size "
-        "X-Postlatch-Default-Path X-Postlatch-Filename "
-        "X-Imapledger-Kind X-Imapledger-Schema X-Imapledger-Tool X-Imapledger-Version "
-        "X-Imapledger-Parents X-Imapledger-Content-SHA256 X-Imapledger-Size "
-        "X-Imapledger-Default-Path X-Imapledger-Filename Date Message-ID"
+        " ".join(
+            f"{prefix}-{field}"
+            for prefix in (CONFIG_SNAPSHOT_HEADER_PREFIX, LEGACY_CONFIG_SNAPSHOT_HEADER_PREFIX)
+            for field in _METADATA_FIELD_NAMES
+        )
+        + " Date Message-ID"
     )
 
     def __init__(

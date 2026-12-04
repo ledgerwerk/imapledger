@@ -34,7 +34,7 @@ from postlatch.terminal.system import ConnectRequest, CredentialSetRequest, Syst
 
 def test_config_pull_requires_matching_preview_and_increments_active_session_generation(tmp_path: Path) -> None:
     target = tmp_path / "postlatch.toml"
-    token = ConfigPullToken("imapledger", "v1", target, "content", True, "target", False)
+    token = ConfigPullToken("example-tool", "v1", target, "content", True, "target", False)
     info = SystemInfo(str(target), "CONNECTED")
     overlay = ConfirmOverlay("Pull", ("Overwrite?",), "config.pull.apply", token, destructive=True)
     state = replace(
@@ -301,14 +301,14 @@ def test_system_connect_effect_clears_prompt_secret(tmp_path: Path) -> None:
 
 def test_config_pull_revalidates_before_apply(tmp_path: Path) -> None:
     target = tmp_path / "settings.toml"
-    preview = ConfigPullPreview("imapledger", "v1", target, "content", True, "target", False, "")
+    preview = ConfigPullPreview("example-tool", "v1", target, "content", True, "target", False, "")
     token = config_pull_token(preview)
 
     class FakeLedger:
         applied = False
 
         def preview_pull(self, tool, *, version, to):
-            assert (tool, version, to) == ("imapledger", "v1", target)
+            assert (tool, version, to) == ("example-tool", "v1", target)
             return preview
 
         def apply_pull(self, checked_preview, *, confirm_overwrite):

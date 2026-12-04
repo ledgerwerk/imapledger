@@ -57,7 +57,7 @@ from .mailbox import (
     MessageSort,
     ScopedMailbox,
 )
-from .processing_engine import ProcessedMessage, ProcessingError
+from .processing_engine import MessageSelection, ProcessedMessage, ProcessingError
 from .progress_store import ProgressStoreError, account_identity_key, default_progress_path
 from .routing_actions import RuleAction
 from .routing_config import (
@@ -108,7 +108,7 @@ recipe_app = typer.Typer(help="Discover and add rules from the shared recipe cat
 rule_app.add_typer(recipe_app, name="recipe")
 matcher_app = typer.Typer(help="Manage deterministic Matchers attached to routing Rules.")
 rule_app.add_typer(matcher_app, name="matcher")
-progress_app = typer.Typer(help="Inspect and reset resumable routing progress.")
+progress_app = typer.Typer(help="Inspect and reset routing run progress and checked-message history.")
 app.add_typer(progress_app, name="progress")
 mail_app = typer.Typer(help="Deprecated category-classification commands.")
 app.add_typer(mail_app, name="mail")
@@ -136,9 +136,14 @@ def migrate_from_imapledger(
                 console.print(f"{item.kind}: {item.status}", markup=False)
                 console.print(f"  {item.source}", markup=False)
                 console.print(f"  -> {item.destination}", markup=False)
+                if item.detail:
+                    console.print(f"  {item.detail}", markup=False)
             for conflict in result.conflicts:
                 err_console.print(f"Conflict: {conflict}", markup=False)
-            console.print("Legacy files will be retained. No IMAP connection will be made.", markup=False)
+            console.print(
+                "Legacy files and credentials will be retained. No IMAP connection will be made.",
+                markup=False,
+            )
             return
         passphrase = (
             getpass.getpass("Legacy vault passphrase: ") if operation.preview().requires_vault_passphrase else None
@@ -149,7 +154,15 @@ def migrate_from_imapledger(
         raise typer.Exit(2) from exc
     for item in result.items:
         console.print(f"{item.kind}: {item.status}", markup=False)
-    console.print("Legacy data retained. Migration complete.", markup=False)
+        if item.detail:
+            console.print(f"  {item.detail}", markup=False)
+    console.print("Postlatch identity migration complete.", markup=False)
+    console.print("Legacy data retained.", markup=False)
+    console.print(
+        "If the migrated config contains [spam] or rules.toml uses schema 1 through 4, "
+        "run `postlatch rule migrate --preview`.",
+        markup=False,
+    )
 
 
 @config_app.command("show")
@@ -534,7 +547,7 @@ def rule_migrate(
     allow_delete: bool = typer.Option(False, "--allow-delete", help="Authorize migration that creates a DELETE rule"),
     config: Path = typer.Option(default_config_path(), "--config", help="Configuration file"),  # noqa: B008
 ) -> None:
-    """Explicitly migrate legacy configuration and routing rules to schema 4."""
+    """Explicitly migrate legacy configuration and routing rules to schema 5."""
     if apply and preview:
         err_console.print("Usage error: --preview and --apply cannot be combined.")
         raise typer.Exit(2)
@@ -901,6 +914,7 @@ def _execute_rule_run(
     sort: MessageSort,
     new_run: bool,
     retry_errors: bool,
+    message_selection: MessageSelection,
     progress_db: Path,
     config: Path,
     verbose: bool,
@@ -915,6 +929,8 @@ def _execute_rule_run(
         raise typer.BadParameter("--allow-delete requires --apply")
     if retry_errors and not apply:
         raise typer.BadParameter("--retry-errors requires --apply")
+    if retry_errors and message_selection not in {"continue", "errors"}:
+        raise typer.BadParameter("--retry-errors cannot be combined with this --messages selection")
     if apply and not yes:
         prompt = (
             "Apply routing rules to the selected folder scope, including permanent DELETE actions?"
@@ -954,6 +970,7 @@ def _execute_rule_run(
             rule_scope=rule_scope,
             new_run=new_run,
             retry_errors=retry_errors,
+            message_selection=message_selection,
             allow_delete=allow_delete,
             progress_db=progress_db,
         )
@@ -985,11 +1002,15 @@ def _execute_rule_run(
         raise typer.Exit(1) from exc
     finally:
         password = ""
-    for current_folder, run in result.progress:
+    for current_folder, folder_result in result.results:
+        report = folder_result.report
+        run = report.run
         console.print(
             f"folder={current_folder} run={run.id} status={run.status} scanned={run.scanned_count} "
-            f"matched={run.match_count} acted={run.acted_count} moved={run.moved_count} "
-            f"deleted={run.deleted_count} kept={run.kept_count} no_match={run.no_match_count} errors={run.error_count}",
+            f"processed={report.processed_count} discovered={report.discovered_count} "
+            f"skipped_history={report.skipped_history_count} matched={run.match_count} "
+            f"acted={run.acted_count} moved={run.moved_count} deleted={run.deleted_count} "
+            f"kept={run.kept_count} no_match={run.no_match_count} errors={run.error_count}",
             markup=False,
         )
     reports = [folder_result.report for _, folder_result in result.results]
@@ -1008,7 +1029,7 @@ def _execute_rule_run(
         markup=False,
     )
     if not apply:
-        console.print("Preview only. No mailbox or per-message progress state was changed.", markup=False)
+        console.print("Preview only. No mailbox mutations were applied. Check history was updated.", markup=False)
     if any(message.outcome in {"error", "blocked"} for _, message in result.messages):
         raise typer.Exit(1)
 
@@ -1017,10 +1038,22 @@ def _execute_rule_run(
 def rule_preview(
     folder: str | None = typer.Argument(None, help="Source folder; omit when using --all-folders"),  # noqa: B008
     all_folders: bool = typer.Option(False, "--all-folders", help="Preview every selectable mail folder"),
-    limit: int = typer.Option(10, "--limit", min=1, help="Maximum messages per folder"),
+    limit: int = typer.Option(10, "--limit", min=1, help="Maximum eligible messages per folder"),
     rule_scope: str | None = typer.Option(None, "--rule", help="Evaluate only this rule"),
     sort: MessageSort = typer.Option(MessageSort.OLDEST, "--sort", help="Mailbox-local UID ordering"),  # noqa: B008
-    new_run: bool = typer.Option(False, "--new-run", help="Start a fresh preview scan"),
+    message_selection: MessageSelection = typer.Option(  # noqa: B008
+        "continue",
+        "--messages",
+        help="Select message queue: continue, pending, outdated, errors, or all",
+    ),
+    new_run: bool = typer.Option(
+        False,
+        "--new-run",
+        help=(
+            "Start a fresh execution record. History is kept; use --messages all "
+            "to re-evaluate previously checked mail."
+        ),
+    ),
     progress_db: Path = typer.Option(default_progress_path(), "--progress-db", help="Progress SQLite database"),  # noqa: B008
     config: Path = typer.Option(default_config_path(), "--config", help="Configuration file"),  # noqa: B008
     verbose: bool = typer.Option(False, "-v", "--verbose", help="Print safe IMAP operation progress"),
@@ -1033,6 +1066,7 @@ def rule_preview(
         limit=limit,
         rule_scope=rule_scope,
         sort=sort,
+        message_selection=message_selection,
         new_run=new_run,
         retry_errors=False,
         progress_db=progress_db,
@@ -1045,11 +1079,23 @@ def rule_preview(
 def rule_apply(
     folder: str | None = typer.Argument(None, help="Source folder; omit when using --all-folders"),  # noqa: B008
     all_folders: bool = typer.Option(False, "--all-folders", help="Apply to every selectable mail folder"),
-    limit: int = typer.Option(10, "--limit", min=1, help="Maximum messages per folder"),
+    limit: int = typer.Option(10, "--limit", min=1, help="Maximum eligible messages per folder"),
     rule_scope: str | None = typer.Option(None, "--rule", help="Apply only this rule"),
     sort: MessageSort = typer.Option(MessageSort.OLDEST, "--sort", help="Mailbox-local UID ordering"),  # noqa: B008
-    new_run: bool = typer.Option(False, "--new-run", help="Supersede active progress and start a fresh scan"),
-    retry_errors: bool = typer.Option(False, "--retry-errors", help="Retry stored errors from the matching run"),
+    message_selection: MessageSelection = typer.Option(  # noqa: B008
+        "continue",
+        "--messages",
+        help="Select message queue: continue, pending, outdated, errors, or all",
+    ),
+    new_run: bool = typer.Option(
+        False,
+        "--new-run",
+        help=(
+            "Start a fresh execution record. History is kept; use --messages all "
+            "to re-evaluate previously checked mail."
+        ),
+    ),
+    retry_errors: bool = typer.Option(False, "--retry-errors", help="Compatibility alias for --messages errors"),
     yes: bool = typer.Option(False, "--yes", help="Apply without confirmation"),
     allow_delete: bool = typer.Option(False, "--allow-delete", help="Authorize explicit DELETE rules for this apply"),
     progress_db: Path = typer.Option(default_progress_path(), "--progress-db", help="Progress SQLite database"),  # noqa: B008
@@ -1064,6 +1110,7 @@ def rule_apply(
         limit=limit,
         rule_scope=rule_scope,
         sort=sort,
+        message_selection=message_selection,
         new_run=new_run,
         retry_errors=retry_errors,
         allow_delete=allow_delete,
@@ -1827,11 +1874,23 @@ def doctor(
 def clean(
     folder: str = typer.Argument(..., help="Source folder to process with the unified rules system"),
     apply: bool = typer.Option(False, "--apply", help="Apply routing actions; preview is the default"),
-    limit: int = typer.Option(10, "--limit", min=1, help="Maximum messages to inspect"),
+    limit: int = typer.Option(10, "--limit", min=1, help="Maximum eligible messages per folder"),
     sort: MessageSort = typer.Option(MessageSort.OLDEST, "--sort", help="Mailbox-local UID ordering"),  # noqa: B008
+    message_selection: MessageSelection = typer.Option(  # noqa: B008
+        "continue",
+        "--messages",
+        help="Select message queue: continue, pending, outdated, errors, or all",
+    ),
     rule: str | None = typer.Option(None, "--rule", help="Evaluate only this rule"),
-    new_run: bool = typer.Option(False, "--new-run", help="Supersede active progress and start a fresh scan"),
-    retry_errors: bool = typer.Option(False, "--retry-errors", help="Retry stored errors from the matching run"),
+    new_run: bool = typer.Option(
+        False,
+        "--new-run",
+        help=(
+            "Start a fresh execution record. History is kept; use --messages all "
+            "to re-evaluate previously checked mail."
+        ),
+    ),
+    retry_errors: bool = typer.Option(False, "--retry-errors", help="Compatibility alias for --messages errors"),
     yes: bool = typer.Option(False, "--yes", help="Apply without confirmation"),
     allow_delete: bool = typer.Option(False, "--allow-delete", help="Authorize explicit DELETE rules for apply"),
     progress_db: Path = typer.Option(default_progress_path(), "--progress-db", help="Progress SQLite database"),  # noqa: B008
@@ -1850,6 +1909,7 @@ def clean(
         limit=limit,
         rule_scope=rule,
         sort=sort,
+        message_selection=message_selection,
         new_run=new_run,
         retry_errors=retry_errors,
         allow_delete=allow_delete,
@@ -1990,23 +2050,37 @@ def progress_errors(
         console.print(f"folder={folder} uid={result.uid} error={result.error_code or 'unknown'}", markup=False)
 
 
-@progress_app.command("reset")
+@progress_app.command(
+    "reset",
+    help="Delete saved runs and checked-message history for one source folder.",
+)
 def progress_reset(
-    folder: str = typer.Argument(..., help="Source folder."),
+    folder: str = typer.Argument(
+        ...,
+        help="Source folder whose runs and checked-message history should be deleted.",
+    ),
     config: Path = typer.Option(default_config_path(), "--config", help="Configuration file"),  # noqa: B008
-    progress_db: Path = typer.Option(default_progress_path(), "--progress-db", help="Progress SQLite database."),  # noqa: B008
+    progress_db: Path = typer.Option(default_progress_path(), "--progress-db", help="Progress SQLite database"),  # noqa: B008
 ) -> None:
-    """Delete all saved progress runs for one source folder after confirmation."""
+    """Delete saved runs and checked-message history after confirmation."""
     progress = _progress_context(config, progress_db)
     runs = progress.list_runs(folder=folder, limit=1000)
-    if not runs:
+    check_count = progress.check_count(folder)
+    if not runs and not check_count:
         console.print(f"No progress recorded for {folder}.", markup=False)
         return
-    if not typer.confirm(f"Delete all progress runs for {folder}?", default=False):
+    if not typer.confirm(
+        f"Delete all progress runs and checked-message history for {folder}?",
+        default=False,
+    ):
         console.print("Progress reset cancelled.", markup=False)
         return
     deleted = progress.reset_folder(folder)
-    console.print(f"Deleted {deleted} progress run(s) for {folder}.", markup=False)
+    console.print(
+        f"Deleted {deleted} progress run(s) and "
+        f"{check_count} checked-message history record(s) for {folder}.",
+        markup=False,
+    )
 
 
 @app.command("explain")

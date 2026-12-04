@@ -4,8 +4,9 @@ import hashlib
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from .config import Settings
 from .evidence import MailboxContext
@@ -14,12 +15,15 @@ from .learning_store import LearningDecision, LearningStore
 from .mailbox import MailboxItem, MailboxRunMetadata, PartialDeleteError, PartialMoveError, ProcessingMailbox
 from .message import MailMessage
 from .progress_store import (
+    CheckStatus,
+    MessageCheck,
     ProgressResumeError,
     ProgressRun,
     ProgressStore,
     RunMode,
     SortDirection,
     account_identity_key,
+    check_scope_key,
 )
 from .routing_actions import RuleAction
 from .routing_config import RoutingConfigError, rules_content_fingerprint
@@ -41,6 +45,8 @@ from .rule_candidates import MatcherCandidate, build_rule_candidates
 from .rule_learning import MatcherProposal, learn_matcher_proposal
 
 PROCESSING_BATCH_SIZE = 50
+
+MessageSelection = Literal["continue", "pending", "outdated", "errors", "all"]
 
 
 class ProcessingError(RuntimeError):
@@ -88,6 +94,9 @@ class ProcessingReport:
     deferred_learning: int = 0
     learning_events: tuple[LearningEvent, ...] = ()
 
+    discovered_count: int = 0
+    skipped_history_count: int = 0
+    processed_count: int = 0
 
 @dataclass(frozen=True, slots=True)
 class _PendingMatcher:
@@ -348,10 +357,13 @@ class ProcessingEngine:
         sort_direction: SortDirection = "newest",
         new_run: bool = False,
         retry_errors: bool = False,
+        message_selection: MessageSelection = "continue",
         on_result: Callable[[ProcessedMessage, ProgressRun], None] | None = None,
         should_stop: Callable[[], bool] | None = None,
     ) -> ProcessingReport:
         """Process UIDs in order. Result callbacks run on this thread and propagate exceptions."""
+        if message_selection not in ("continue", "pending", "outdated", "errors", "all"):
+            raise ProcessingError(f"unsupported message selection: {message_selection}")
         if not isinstance(allow_delete, bool):
             raise ValueError("allow_delete must be a boolean")
         if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 1):
@@ -423,6 +435,7 @@ class ProcessingEngine:
                 apply=apply,
                 allow_delete=allow_delete,
                 limit=limit,
+                message_selection=message_selection,
                 on_result=on_result,
                 should_stop=should_stop,
                 learning_state=learning_state,
@@ -435,6 +448,7 @@ class ProcessingEngine:
         *,
         run: ProgressRun,
         rule_scope: str | None,
+        message_selection: MessageSelection,
         apply: bool,
         allow_delete: bool,
         limit: int | None,
@@ -444,23 +458,63 @@ class ProcessingEngine:
     ) -> ProcessingReport:
         messages: list[ProcessedMessage] = []
         processed = 0
+        discovered = 0
+        skipped_history = 0
+        scan_cursor: int | None = None
         exhausted = False
         stopped = False
         stopped_by_user = False
+        scope_key = check_scope_key(rule_scope)
         while limit is None or processed < limit:
-            remaining = PROCESSING_BATCH_SIZE if limit is None else min(PROCESSING_BATCH_SIZE, limit - processed)
             uids = mailbox.find_next_uids(
-                cursor_uid=run.cursor_uid,
+                cursor_uid=scan_cursor,
                 high_watermark_uid=run.high_watermark_uid,
-                lower_bound_uid=run.lower_bound_uid,
-                limit=remaining,
+                lower_bound_uid=0,
+                limit=PROCESSING_BATCH_SIZE,
                 direction=run.sort_direction,
             )
             if not uids:
                 exhausted = True
                 break
-            items = {item.uid: item for item in mailbox.fetch_items(uids, high_watermark_uid=run.high_watermark_uid)}
-            for uid in uids:
+            scan_cursor = uids[-1]
+            discovered += len(uids)
+
+            if message_selection == "all":
+                checks: dict[int, MessageCheck] = {}
+            else:
+                checks = self.progress_store.checks_for_uids(
+                    account_key=self.account_key,
+                    source_folder=mailbox.folder,
+                    uidvalidity=run.uidvalidity,
+                    scope_key=scope_key,
+                    uids=uids,
+                )
+            eligible = [
+                uid
+                for uid in uids
+                if _is_eligible(
+                    check=checks.get(uid),
+                    selection=message_selection,
+                    current_fingerprint=run.rules_fingerprint,
+                )
+            ]
+            eligible_count = len(eligible)
+            skipped_history += len(uids) - eligible_count
+            limit_deferred = False
+            if limit is not None:
+                remaining = limit - processed
+                limit_deferred = eligible_count > remaining
+                eligible = eligible[:remaining]
+
+            items = (
+                {
+                    item.uid: item
+                    for item in mailbox.fetch_items(tuple(eligible), high_watermark_uid=run.high_watermark_uid)
+                }
+                if eligible
+                else {}
+            )
+            for uid in eligible:
                 if should_stop is not None and should_stop():
                     stopped = True
                     stopped_by_user = True
@@ -476,6 +530,15 @@ class ProcessingEngine:
                     allow_delete=allow_delete,
                     learning_state=learning_state,
                 )
+                self.progress_store.upsert_check(
+                    _message_check_from_result(
+                        result,
+                        run=run,
+                        scope_key=scope_key,
+                        checked_at=datetime.now(timezone.utc).isoformat(timespec="microseconds"),
+                        apply=apply,
+                    )
+                )
                 messages.append(result)
                 processed += 1
                 if on_result is not None:
@@ -485,7 +548,7 @@ class ProcessingEngine:
                     break
             if stopped:
                 break
-            if len(uids) < remaining:
+            if len(uids) < PROCESSING_BATCH_SIZE and not limit_deferred:
                 exhausted = True
                 break
 
@@ -520,6 +583,9 @@ class ProcessingEngine:
             exhausted=exhausted,
             stopped_on_ambiguous_move=stopped and not stopped_by_user,
             stopped_by_user=stopped_by_user,
+            discovered_count=discovered,
+            skipped_history_count=skipped_history,
+            processed_count=processed,
             **learning_fields,
         )
 
@@ -888,6 +954,15 @@ class ProcessingEngine:
                 allow_delete=allow_delete,
             )
             messages.append(result)
+            self.progress_store.upsert_check(
+                _message_check_from_result(
+                    result,
+                    run=run,
+                    scope_key=check_scope_key(rule_scope),
+                    checked_at=datetime.now(timezone.utc).isoformat(timespec="microseconds"),
+                    apply=True,
+                )
+            )
             if on_result is not None:
                 on_result(result, run)
             if stopped:
@@ -981,6 +1056,73 @@ def _plan_matches_run(
         return plan.configured_action is None and plan.destination is None
     winner = next((rule for rule in candidates if rule.id == plan.winner_rule_id), None)
     return winner is not None and winner.action is plan.configured_action and winner.destination == plan.destination
+
+
+def _is_eligible(
+    *,
+    check: MessageCheck | None,
+    selection: MessageSelection,
+    current_fingerprint: str,
+) -> bool:
+    if selection == "continue":
+        return check is None
+    if selection == "pending":
+        return check is not None and check.status == "pending"
+    if selection == "errors":
+        return check is not None and check.status == "error"
+    if selection == "outdated":
+        return (
+            check is not None
+            and check.status == "checked"
+            and check.rules_fingerprint != current_fingerprint
+        )
+    if selection == "all":
+        return True
+    raise ValueError(f"unsupported message selection: {selection}")
+
+
+def _message_check_from_result(
+    result: ProcessedMessage,
+    *,
+    run: ProgressRun,
+    scope_key: str,
+    checked_at: str,
+    apply: bool,
+) -> MessageCheck:
+    if result.outcome in {"no_match", "kept", "already_there", "moved", "deleted", "reconciled_missing"}:
+        status: CheckStatus = "checked"
+    elif result.outcome in {"would_move", "would_delete"}:
+        if apply:
+            raise ProcessingError("Apply cannot persist a preview-only message outcome")
+        status = "pending"
+    elif result.outcome in {"error", "blocked"}:
+        status = "error"
+    else:
+        raise ProcessingError(f"unsupported processed-message outcome: {result.outcome}")
+
+    plan = result.plan
+    return MessageCheck(
+        account_key=run.account_key,
+        source_folder=run.source_folder,
+        uidvalidity=run.uidvalidity,
+        uid=result.uid,
+        scope_key=scope_key,
+        rules_fingerprint=run.rules_fingerprint,
+        status=status,
+        outcome=result.outcome,
+        winner_rule_id=plan.winner_rule_id if plan is not None else None,
+        configured_action=(
+            plan.configured_action.value
+            if plan is not None and plan.configured_action is not None
+            else None
+        ),
+        destination=result.destination,
+        classification_method=(
+            plan.classification_method.value if plan is not None else None
+        ),
+        error_code=result.error_code,
+        checked_at=checked_at,
+    )
 
 
 def _safe_error_code(exc: Exception) -> str:

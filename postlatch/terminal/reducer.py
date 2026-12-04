@@ -6,8 +6,9 @@ from uuid import uuid4
 
 from ..application.folders import FolderCreateRequest, FolderDeleteRequest, FolderRenameRequest
 from ..mailbox import FolderInfo, UnsafeMailboxOperation
+from ..progress_store import MessageCheckSummary
 from ..routing_actions import RuleAction
-from ..routing_config import render_routing_rules
+from ..routing_config import render_routing_rules, rules_content_fingerprint
 from ..routing_models import (
     MatcherOrigin,
     RoutingPlan,
@@ -66,7 +67,7 @@ from .jobs import (
     timestamp_now,
 )
 from .rule_editor import matcher_editor_text, parse_matcher_editor, parse_rule_editor, rule_editor_text
-from .rule_run_form import RULE_RUN_FIELDS, RuleRunDraft, RuleRunOverlay
+from .rule_run_form import RULE_RUN_FIELDS, RuleRunDraft, RuleRunHistoryRequest, RuleRunOverlay
 from .selectors import apply_unavailable_reason, visible_messages
 from .state import (
     ConfirmOverlay,
@@ -846,12 +847,17 @@ def reduce(state: WorkbenchState, action_id: str, value: object = None) -> Trans
         folder_index = available_folders.index(folder.name) if folder.name in available_folders else 0
         selected = (folder.name,) if folder.name in available_folders else ()
         available_rules = tuple(rule.id for rule in state.routing_rules.rules if rule.enabled)
+        draft = RuleRunDraft(folders=selected, folder_index=folder_index)
+        request = _rule_run_history_request(state, draft)
         overlay = RuleRunOverlay(
-            RuleRunDraft(folders=selected, folder_index=folder_index),
+            draft,
             available_folders,
             available_rules,
+            history_request=request,
+            history_loading=request is not None,
         )
-        return Transition(replace(state, mode=UiMode.FORM, overlay=overlay, status=""))
+        effects = (Effect("jobs.rule-run.history", request, _token(state)),) if request is not None else ()
+        return Transition(replace(state, mode=UiMode.FORM, overlay=overlay, status=""), effects)
     return Transition(state)
 
 
@@ -899,7 +905,18 @@ def _reduce_rule_run_form(state: WorkbenchState, action_id: str) -> Transition:
         return _begin_rule_run(state, draft.to_request())
     else:
         return Transition(state)
-    return Transition(replace(state, overlay=replace(overlay, draft=draft), status=""))
+    request = _rule_run_history_request(state, draft)
+    effects = ()
+    if request != overlay.history_request:
+        overlay = replace(
+            overlay,
+            history_request=request,
+            history_summary=None,
+            history_loading=request is not None,
+        )
+        if request is not None:
+            effects = (Effect("jobs.rule-run.history", request, _token(state)),)
+    return Transition(replace(state, overlay=replace(overlay, draft=draft), status=""), effects)
 
 
 def _reduce_folder_form(state: WorkbenchState, action_id: str, value: object = None) -> Transition:
@@ -1150,6 +1167,19 @@ def _begin_rule_run(state: WorkbenchState, request: object) -> Transition:
         status="Checking rule-run scope and read-only mailbox preflight…",
     )
     return Transition(next_state, (Effect("jobs.rule-run.preflight", payload, _token(next_state)),))
+
+def _rule_run_history_request(
+    state: WorkbenchState,
+    draft: RuleRunDraft,
+) -> RuleRunHistoryRequest | None:
+    if not draft.folders:
+        return None
+    return RuleRunHistoryRequest(
+        folders=draft.folders,
+        rule_scope=draft.rule_scope,
+        current_rules_fingerprint=rules_content_fingerprint(state.routing_rules),
+    )
+
 
 
 def _start_rule_job(state: WorkbenchState, payload: RuleRunEffectRequest) -> Transition:
@@ -3332,6 +3362,15 @@ def _progress_page_request_matches(state: WorkbenchState, event: EffectEvent) ->
 
 def _reduce_jobs_event(state: WorkbenchState, event: EffectEvent) -> Transition:
     if event.error_type:
+        if event.kind == "jobs.rule-run.history":
+            overlay = state.overlay
+            if (
+                state.mode is UiMode.FORM
+                and isinstance(overlay, RuleRunOverlay)
+                and event.payload == overlay.history_request
+            ):
+                return Transition(replace(state, overlay=replace(overlay, history_loading=False)))
+            return Transition(state)
         if event.kind == "jobs.rule-run.preflight":
             payload = event.payload
             if not isinstance(payload, RuleRunEffectRequest) or payload.request_id != state.pending_rule_run_id:
@@ -3394,6 +3433,25 @@ def _reduce_jobs_event(state: WorkbenchState, event: EffectEvent) -> Transition:
             return Transition(replace(state, jobs_loading=False, status=f"Progress reset failed ({event.error_type})."))
         return Transition(state)
 
+    if event.kind == "jobs.rule-run.history":
+        overlay = state.overlay
+        if (
+            state.mode is not UiMode.FORM
+            or not isinstance(overlay, RuleRunOverlay)
+            or event.payload != overlay.history_request
+            or not isinstance(event.result, MessageCheckSummary)
+        ):
+            return Transition(state)
+        return Transition(
+            replace(
+                state,
+                overlay=replace(
+                    overlay,
+                    history_summary=event.result,
+                    history_loading=False,
+                ),
+            )
+        )
     if event.kind == "jobs.rule-run.preflight":
         payload = event.payload
         outcome = event.result
@@ -3532,7 +3590,14 @@ def _reduce_jobs_event(state: WorkbenchState, event: EffectEvent) -> Transition:
             error_title=error_title,
             error_detail=error_detail,
         )
-        message = f"Rule run {status}: {', '.join(getattr(job.request, 'folders', ())) or 'no folders'}"
+        folders = ", ".join(getattr(job.request, "folders", ())) or "no folders"
+        processed_count = sum(getattr(report, "processed_count", 0) for _folder, report in reports)
+        discovered_count = sum(getattr(report, "discovered_count", 0) for _folder, report in reports)
+        skipped_history_count = sum(getattr(report, "skipped_history_count", 0) for _folder, report in reports)
+        message = (
+            f"Rule run {status}: {folders}; processed={processed_count} "
+            f"discovered={discovered_count} skipped_history={skipped_history_count}"
+        )
         return Transition(
             replace(
                 state,

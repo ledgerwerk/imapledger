@@ -3,12 +3,29 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal, TypeVar
 
+from ..progress_store import MessageCheckSummary
+
 if TYPE_CHECKING:
     from ..application.rule_run import RuleRunRequest
 
 
-RuleRunProgressMode = Literal["resume", "new-run", "retry-errors"]
-RULE_RUN_FIELDS = ("folders", "mode", "limit", "sort", "rule_scope", "progress", "submit")
+RuleRunMessageSelection = Literal["continue", "pending", "outdated", "errors", "all"]
+RULE_RUN_MESSAGE_SELECTIONS: tuple[RuleRunMessageSelection, ...] = (
+    "continue",
+    "pending",
+    "outdated",
+    "errors",
+    "all",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class RuleRunHistoryRequest:
+    folders: tuple[str, ...]
+    rule_scope: str | None
+    current_rules_fingerprint: str
+
+RULE_RUN_FIELDS = ("folders", "mode", "limit", "sort", "rule_scope", "messages", "submit")
 RULE_RUN_LIMIT_CHOICES: tuple[int | None, ...] = (10, 50, 100, 500, 1000, None)
 T = TypeVar("T")
 
@@ -20,7 +37,7 @@ class RuleRunDraft:
     limit: int | None = 10
     sort: Literal["oldest", "newest"] = "oldest"
     rule_scope: str | None = None
-    progress_mode: RuleRunProgressMode = "resume"
+    message_selection: RuleRunMessageSelection = "continue"
     field_index: int = 0
     folder_index: int = 0
     folder_picker_open: bool = False
@@ -34,10 +51,8 @@ class RuleRunDraft:
             raise ValueError("rule-run limit must be one of the available form choices")
         if self.sort not in {"oldest", "newest"}:
             raise ValueError("sort direction must be oldest or newest")
-        if self.progress_mode not in {"resume", "new-run", "retry-errors"}:
-            raise ValueError("unsupported rule-run progress mode")
-        if self.progress_mode == "retry-errors" and not self.apply:
-            raise ValueError("retry errors requires apply mode")
+        if self.message_selection not in RULE_RUN_MESSAGE_SELECTIONS:
+            raise ValueError("unsupported rule-run message selection")
         if not 0 <= self.field_index < len(RULE_RUN_FIELDS):
             raise ValueError("rule-run field index is out of range")
 
@@ -68,8 +83,7 @@ class RuleRunDraft:
     def cycle_value(self, delta: int, *, rule_ids: tuple[str, ...] = ()) -> RuleRunDraft:
         if self.field_index == 1:
             apply = _cycle((False, True), self.apply, delta)
-            progress_mode = "resume" if not apply and self.progress_mode == "retry-errors" else self.progress_mode
-            return replace(self, apply=apply, progress_mode=progress_mode)
+            return replace(self, apply=apply)
         if self.field_index == 2:
             return replace(self, limit=_cycle(RULE_RUN_LIMIT_CHOICES, self.limit, delta))
         if self.field_index == 3:
@@ -77,10 +91,10 @@ class RuleRunDraft:
         if self.field_index == 4:
             return replace(self, rule_scope=_cycle((None, *rule_ids), self.rule_scope, delta))
         if self.field_index == 5:
-            choices: tuple[RuleRunProgressMode, ...] = (
-                ("resume", "new-run", "retry-errors") if self.apply else ("resume", "new-run")
+            return replace(
+                self,
+                message_selection=_cycle(RULE_RUN_MESSAGE_SELECTIONS, self.message_selection, delta),
             )
-            return replace(self, progress_mode=_cycle(choices, self.progress_mode, delta))
         return self
 
     def to_request(self) -> RuleRunRequest:
@@ -92,8 +106,7 @@ class RuleRunDraft:
             limit=self.limit,
             sort=self.sort,
             rule_scope=self.rule_scope,
-            new_run=self.progress_mode == "new-run",
-            retry_errors=self.progress_mode == "retry-errors",
+            message_selection=self.message_selection,
         )
 
 
@@ -107,3 +120,6 @@ class RuleRunOverlay:
     draft: RuleRunDraft
     available_folders: tuple[str, ...]
     available_rules: tuple[str, ...]
+    history_summary: MessageCheckSummary | None = None
+    history_request: RuleRunHistoryRequest | None = None
+    history_loading: bool = False

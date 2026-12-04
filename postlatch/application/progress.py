@@ -3,7 +3,15 @@ from __future__ import annotations
 from pathlib import Path
 
 from ..config import Settings
-from ..progress_store import MessageResult, ProgressRun, ProgressStore, account_identity_key, default_progress_path
+from ..progress_store import (
+    MessageCheckSummary,
+    MessageResult,
+    ProgressRun,
+    ProgressStore,
+    account_identity_key,
+    check_scope_key,
+    default_progress_path,
+)
 
 
 class ProgressOperation:
@@ -50,3 +58,22 @@ class ProgressOperation:
 
     def reset_folder(self, folder: str) -> int:
         return self._store.reset_folder(self._account_key, folder)
+
+    def check_count(self, folder: str) -> int:
+        return self._store.check_count(self._account_key, folder)
+
+    def check_summary(
+        self,
+        folder: str,
+        *,
+        current_rules_fingerprint: str,
+        rule_scope: str | None = None,
+        uidvalidity: int | None = None,
+    ) -> MessageCheckSummary:
+        return self._store.check_summary(
+            account_key=self._account_key,
+            source_folder=folder,
+            uidvalidity=uidvalidity,
+            scope_key=check_scope_key(rule_scope),
+            current_rules_fingerprint=current_rules_fingerprint,
+        )

@@ -8,7 +8,7 @@ from ..config import Settings
 from ..learning_store import default_learning_path
 from ..mailbox import FolderInfo, ProcessingMailbox
 from ..message import MailMessage
-from ..processing_engine import ProcessedMessage
+from ..processing_engine import MessageSelection, ProcessedMessage
 from ..progress_store import ProgressRun, ProgressStore, SortDirection, default_progress_path
 from ..routing_action_service import RoutingActionReceipt, RoutingActionService
 from ..routing_analysis_service import RoutingAnalysisService
@@ -28,6 +28,8 @@ class RuleRunRequest:
     allow_delete: bool = False
     progress_db: Path = field(default_factory=default_progress_path)
     learning_db: Path = field(default_factory=default_learning_path)
+
+    message_selection: MessageSelection = "continue"
 
     def __post_init__(self) -> None:
         if not isinstance(self.folders, (tuple, list)) or not self.folders:
@@ -50,6 +52,12 @@ class RuleRunRequest:
             raise ValueError("message limit must be a positive integer")
         if self.sort not in {"oldest", "newest"}:
             raise ValueError("sort direction must be oldest or newest")
+        if self.message_selection not in ("continue", "pending", "outdated", "errors", "all"):
+            raise ValueError(f"unsupported message selection: {self.message_selection}")
+        if self.retry_errors and self.message_selection not in {"continue", "errors"}:
+            raise ValueError("--retry-errors cannot be combined with this --messages selection")
+        if self.retry_errors and self.message_selection == "continue":
+            object.__setattr__(self, "message_selection", "errors")
         if self.new_run and self.retry_errors:
             raise ValueError("--new-run cannot be combined with --retry-errors")
         if self.retry_errors and not self.apply:
@@ -125,6 +133,7 @@ class RuleRunOperation:
                         limit=request.limit,
                         sort=request.sort,
                         rule_scope=request.rule_scope,
+                        message_selection=request.message_selection,
                         new_run=request.new_run,
                         retry_errors=request.retry_errors,
                         allow_delete=request.allow_delete,
@@ -161,6 +170,7 @@ class RuleRunOperation:
                     limit=request.limit,
                     sort=request.sort,
                     rule_scope=request.rule_scope,
+                    message_selection=request.message_selection,
                     new_run=request.new_run,
                     retry_errors=request.retry_errors,
                     allow_delete=request.allow_delete,

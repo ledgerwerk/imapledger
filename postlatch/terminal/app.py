@@ -19,7 +19,7 @@ from prompt_toolkit.layout.processors import PasswordProcessor
 from ..application.folders import FolderManagementOperation
 from ..application.session import AppSession
 from ..mailbox import MessageSort
-from ..progress_store import account_identity_key
+from ..progress_store import MessageCheckSummary, account_identity_key
 from .actions import ACTION_SPECS, action_for_key, resolve_key
 from .components.command_palette import matching_actions
 from .components.config_ledger_view import config_ledger_rows
@@ -1205,6 +1205,31 @@ class TerminalRuntime:
                 raise RuntimeError("job stop signal is unavailable")
             stop_event.set()
             return None
+
+        if effect.kind == "jobs.rule-run.history":
+            from ..application.progress import ProgressOperation
+            from .rule_run_form import RuleRunHistoryRequest
+
+            request = effect.payload
+            if not isinstance(request, RuleRunHistoryRequest):
+                raise RuntimeError("rule-run history request is invalid")
+            if self.session.settings is None:
+                raise RuntimeError("configuration is unavailable for local history")
+            operation = ProgressOperation(self.session.settings)
+            summaries = tuple(
+                operation.check_summary(
+                    folder,
+                    current_rules_fingerprint=request.current_rules_fingerprint,
+                    rule_scope=request.rule_scope,
+                )
+                for folder in request.folders
+            )
+            return MessageCheckSummary(
+                checked=sum(summary.checked for summary in summaries),
+                pending=sum(summary.pending for summary in summaries),
+                errors=sum(summary.errors for summary in summaries),
+                outdated=sum(summary.outdated for summary in summaries),
+            )
 
         if effect.kind.startswith("jobs.progress."):
             if self.session.settings is None:

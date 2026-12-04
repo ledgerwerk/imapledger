@@ -126,12 +126,16 @@ def keyring_account(ref: CredentialRef) -> str:
 
 
 def vault_secret_name(ref: CredentialRef) -> str:
+    return vault_secret_name_for_prefix(ref, KEYRING_PREFIX)
+
+
+def vault_secret_name_for_prefix(ref: CredentialRef, prefix: str) -> str:
     identity = json.dumps(
         [ref.normalized_host, ref.port, ref.username],
         ensure_ascii=False,
         separators=(",", ":"),
     )
-    return f"{KEYRING_PREFIX}:{identity}"
+    return f"{prefix}:{identity}"
 
 
 def _translate_vault_error(error: VaultError, *, source: AuthSource, operation: str) -> CredentialError:

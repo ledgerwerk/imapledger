@@ -7,7 +7,7 @@ Schema-5 ordered Rules with first-class deterministic Matchers and JEV fallback 
 ## Safety model
 
 - Rules run in file order. The first enabled matching rule wins. If no rule matches, mail stays in its current folder.
-- `rule preview` and exact-message evaluation are read-only. `rule apply` uses exact source-folder UIDs after read-only preflight.
+- `rule preview` and exact-message evaluation do not mutate mailbox messages; Preview persists local message-check history. `rule apply` uses exact source-folder UIDs after read-only preflight.
 - Delete rules require explicit `--allow-delete` on apply, in addition to the normal apply confirmation. `--yes` only skips the confirmation prompt.
 - Mailbox sessions are bound to one source folder. Actions are checked against UIDVALIDITY, the current rules fingerprint, the exact UID, and the configured action. Preflight is best-effort, not transactional.
 - Destinations must already exist. Moves require IMAP MOVE support. postlatch does not create folders or fall back to COPY and EXPUNGE.
@@ -149,18 +149,20 @@ Manage deterministic conditions with `postlatch rule matcher list/add/edit/enabl
 ## Preview and apply
 
 ```bash
-postlatch rule preview INBOX --limit 10
+postlatch rule preview INBOX --limit 10 --messages continue
 postlatch rule preview --all-folders --limit 10
 postlatch rule evaluate --folder INBOX --uid 43724
-postlatch rule apply INBOX --limit 10
-postlatch rule apply --all-folders --limit 10
+postlatch rule apply INBOX --limit 10 --messages pending
+postlatch rule preview INBOX --messages outdated
 postlatch progress list
 postlatch doctor
 ```
 
-Preview does not change mail. Apply asks for confirmation by default, checks destinations, and applies the current rule plan to exact UIDs. Use `--rule ID` to evaluate one enabled rule. `--all-folders` skips non-selectable folders and Config Ledger. `--allow-delete` is required only when applying a configured Delete action. `clean FOLDER` remains a deprecated alias for preview or apply on one folder.
+Preview does not mutate mailbox messages, but it does persist per-message check history. Apply asks for confirmation by default, checks destinations, and applies the current rule plan to exact UIDs. Use `--rule ID` to evaluate one enabled rule. `--all-folders` skips non-selectable folders and Config Ledger. `--allow-delete` is required only when applying a configured Delete action. `clean FOLDER` remains a deprecated alias for preview or apply on one folder.
 
-The local SQLite progress database records resumable runs and safe per-UID outcomes. It defaults to `$XDG_STATE_HOME/postlatch/progress.sqlite3`, or `~/.local/state/postlatch/progress.sqlite3` when `XDG_STATE_HOME` is unset. See [rule runs](docs/cleaning.md) and [state and progress](docs/state.md).
+The local SQLite progress database stores both resumable run state and separate per-message check history. By default it is `$XDG_STATE_HOME/postlatch/progress.sqlite3`, or `~/.local/state/postlatch/progress.sqlite3` when `XDG_STATE_HOME` is unset. `--messages` selects `continue` (the default), `pending`, `outdated`, `errors`, or `all`. `--retry-errors` remains a compatibility alias for `--messages errors`; `--new-run` does not erase check history. The schema-3 to schema-4 upgrade imports useful existing Apply outcomes, but pre-upgrade Preview-only checks cannot be recovered and may require one final pass.
+
+`postlatch progress reset FOLDER` requires confirmation and erases saved runs, their results, and check history for that folder and account. It does not change mailbox messages. See [rule runs](docs/cleaning.md) and [state and progress](docs/state.md).
 
 ## Migrate older configuration
 
@@ -175,16 +177,27 @@ Migration previews do not write files. Review every warning before applying. Leg
 
 ## Migrating from imapledger
 
-Postlatch uses new `postlatch` configuration, data, and state directories. It does not silently copy old files at startup. Inspect the migration first, then apply it explicitly:
+Postlatch uses new `postlatch` configuration, data, and state directories. Startup never copies old data implicitly. Preview the local migration, review its path and credential statuses, then apply it:
 
 ```bash
 postlatch migrate from-imapledger --preview
 postlatch migrate from-imapledger --apply
 ```
 
-The migration is copy-first, retains legacy files and credentials, and refuses conflicting Postlatch data. It requires a vault passphrase during apply when encrypted credentials need migration. It makes no IMAP connection and does not change server folders or mail. Existing Config Ledger messages with `X-Imapledger-*` headers remain readable; new snapshots use `X-Postlatch-*` headers. The previous `imapledger` executable remains temporarily available with a deprecation warning and is scheduled for removal in Postlatch 1.0.0.
+The operation is copy-first and resumable. It retains legacy files and credentials, uses SQLite's backup API for progress and learning databases, and refuses to overwrite conflicting Postlatch data. It makes no IMAP connection and does not rename remote folders, messages, or rules. If interrupted, rerun preview and apply. Exact migrated data is recognized, while unrelated or differing destinations remain conflicts.
 
-Python imports are a breaking change: replace `imapledger.*` imports with `postlatch.*`. Postlatch intentionally does not ship an `imapledger` Python compatibility package.
+Only the configured authentication source and account are considered. Prompt mode does not search for stored credentials. Keyring migration copies and verifies the configured account in the Postlatch service while retaining the legacy entry. Vault migration copies and verifies the configured secret while retaining its legacy name and requires the existing vault passphrase. The existing passphrase is preserved even if it is shorter than the configured minimum. That minimum remains in effect for future vault creation and passphrase changes.
+
+The legacy default vault maps to the Postlatch default path. An explicitly configured custom path remains custom; migration adds the Postlatch-namespaced secret there without deleting the legacy secret. See the [complete migration guide](docs/migrating-from-imapledger.md) for credential, rerun, and rollback details.
+
+Identity migration copies rules without converting their schema. If the copied config contains `[spam]` or `rules.toml` uses schema 1 through 4, run the separate rule migration and review its preview before applying:
+
+```bash
+postlatch rule migrate --preview
+postlatch rule migrate --apply
+```
+
+Existing Config Ledger messages with `X-Imapledger-*` headers remain readable; new snapshots use only `X-Postlatch-*`. The temporary `imapledger` executable calls the Postlatch CLI with a deprecation warning and is scheduled for removal in Postlatch 1.0.0. Python imports from `imapledger.*` are a breaking change. Postlatch does not ship an `imapledger` Python compatibility package.
 
 ## Configuration ledger and interactive console
 
@@ -200,6 +213,6 @@ Start with the read-only protocol probe:
 postlatch doctor --verbose
 ```
 
-Diagnostics do not include passwords, raw authentication payloads, exception messages, raw server responses, or message bytes. Verbose output and reports can still reveal folder names, account identifiers, UIDs, senders, and subjects, so redact them before sharing. Remote images are not fetched automatically by the TUI.
+Diagnostics do not include passwords, raw authentication payloads, exception messages, raw server responses, or message bytes. Message-check history stores routing metadata and safe error codes, never message content. Verbose output and reports can still reveal folder names, account identifiers, UIDs, senders, and subjects, so redact them before sharing. Remote images are not fetched automatically by the TUI.
 
-The offline examples in `eval/spam_cases.jsonl` are synthetic. Tests use fake IMAP and classifier implementations.
+The offline cases in `eval/spam_cases.jsonl` are synthetic. Unit tests use fake IMAP and JEV collaborators and do not require a real mailbox.

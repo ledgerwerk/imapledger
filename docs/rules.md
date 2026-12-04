@@ -133,17 +133,21 @@ The local learning cache and history database defaults to `$XDG_STATE_HOME/postl
 ## Preview, apply, and deletion safety
 
 ```bash
-postlatch rule preview INBOX --limit 10 --sort oldest
-postlatch rule preview --all-folders --limit 10
-postlatch rule apply INBOX --limit 10
+postlatch rule preview INBOX --limit 10 --sort oldest --messages continue
+postlatch rule preview INBOX --messages pending
+postlatch rule preview INBOX --messages outdated
+postlatch rule apply INBOX --limit 100 --messages pending
+postlatch rule preview INBOX --messages all
 postlatch rule apply --all-folders --limit 10
 # Only when you intentionally configured a matching Delete action:
 postlatch rule apply INBOX --allow-delete
 ```
 
-Preview is read-only. Apply performs source and destination preflight and asks for confirmation unless `--yes` is supplied. A Delete action has a separate authorization gate: explicitly pass `--allow-delete`. `--yes` skips only the confirmation prompt and does not authorize deletion. Apply executes the plan for exact UIDs after checking the rules fingerprint, UIDVALIDITY, source membership, and configured action. A destination equal to the source is recorded as already there without a MOVE. Preflight is best-effort rather than transactional. Confirmed earlier actions are not rolled back if a later message fails; ambiguous MOVE results stop for reconciliation.
+Preview does not mutate mailbox messages, but it does persist per-message check history. Apply performs source and destination preflight and asks for confirmation unless `--yes` is supplied. A Delete action has a separate authorization gate: explicitly pass `--allow-delete`. `--yes` skips only the confirmation prompt and does not authorize deletion. Apply executes the plan for exact UIDs after checking the rules fingerprint, UIDVALIDITY, source membership, and configured action. A destination equal to the source is recorded as already there without a MOVE. Preflight is best-effort rather than transactional. Confirmed earlier actions are not rolled back if a later message fails; ambiguous MOVE results stop for reconciliation.
 
-`--rule ID` limits evaluation to one enabled rule. `--new-run` supersedes active progress, and apply-only `--retry-errors` uses the matching run identity and scope. All-folder runs skip non-selectable folders and Config Ledger. `clean FOLDER` is a deprecated alias for preview/apply on one folder.
+`--rule ID` limits evaluation to one enabled rule. `--messages continue` is the default and processes only messages without check history. `pending` re-evaluates Preview actions, `outdated` rechecks successful checks made under older rules, `errors` retries failed checks, and `all` deliberately re-evaluates the selected mailbox range. Each queue is scoped by account, folder, UIDVALIDITY, and all-rules or single-rule scope. Previously checked UIDs are skipped before body fetch and do not consume `--limit`.
+
+A changed rules fingerprint makes prior successful checks available under `outdated`; it does not send them back through `continue`. `--new-run` starts a fresh execution record but does not erase check history. `--retry-errors` remains a compatibility alias for `--messages errors`, requires Apply, and cannot be combined with a different message queue. `clean FOLDER` remains a deprecated alias for preview/apply on one folder. See [rule-run processing and history](cleaning.md) and [routing state and progress](state.md) for queue details and migration behavior.
 
 ## Explicit migration
 

@@ -6,10 +6,12 @@ import pytest
 
 from postlatch.config import ImapSettings, Settings
 from postlatch.progress_store import (
+    MessageCheck,
     ProgressResumeError,
     ProgressStore,
     ProgressStoreError,
     account_identity_key,
+    check_scope_key,
     default_progress_path,
 )
 from postlatch.routing_actions import RuleAction
@@ -264,6 +266,221 @@ def test_progress_rejects_results_outside_high_watermark_and_unsafe_error_detail
         store.record_result(run.id, uid=9, outcome="error", error_code="MAIL BODY SECRET: content")
 
 
+def _check(
+    uid: int,
+    *,
+    account_key: str | None = None,
+    source_folder: str = "INBOX",
+    uidvalidity: int = 42,
+    scope_key: str = "all",
+    fingerprint: str = "fingerprint-a",
+    status: str = "checked",
+    outcome: str = "no_match",
+    checked_at: str = "2026-01-01T00:00:00+00:00",
+) -> MessageCheck:
+    return MessageCheck(
+        account_key=account_key or account_identity_key(_settings()),
+        source_folder=source_folder,
+        uidvalidity=uidvalidity,
+        uid=uid,
+        scope_key=scope_key,
+        rules_fingerprint=fingerprint,
+        status=status,
+        outcome=outcome,
+        winner_rule_id=None,
+        configured_action=None,
+        destination=None,
+        classification_method="rules",
+        error_code=None,
+        checked_at=checked_at,
+    )
+
+
+def test_message_checks_are_bulk_scoped_and_summaries_derive_outdated(tmp_path) -> None:
+    store = ProgressStore(tmp_path / "progress.sqlite3")
+    account_key = account_identity_key(_settings())
+    store.upsert_checks(
+        (
+            _check(1),
+            _check(2, status="pending", outcome="would_move"),
+            _check(3, status="error", outcome="error"),
+            _check(4, fingerprint="fingerprint-old"),
+            _check(5, uidvalidity=43, checked_at="2026-01-02T00:00:00+00:00"),
+            _check(6, scope_key="rule:invoice"),
+        )
+    )
+
+    checks = store.checks_for_uids(
+        account_key=account_key,
+        source_folder="INBOX",
+        uidvalidity=42,
+        scope_key="all",
+        uids=(1, 2, 3, 4, 5, 6),
+    )
+    assert tuple(sorted(checks)) == (1, 2, 3, 4)
+    assert checks[2].status == "pending"
+    assert store.checks_for_uids(
+        account_key=account_key,
+        source_folder="INBOX",
+        uidvalidity=42,
+        scope_key="rule:invoice",
+        uids=(6,),
+    )[6].uid == 6
+
+    summary = store.check_summary(
+        account_key=account_key,
+        source_folder="INBOX",
+        uidvalidity=42,
+        scope_key="all",
+        current_rules_fingerprint="fingerprint-a",
+    )
+    assert summary == store.check_summary(
+        account_key=account_key,
+        source_folder="INBOX",
+        uidvalidity=42,
+        scope_key="all",
+        current_rules_fingerprint="fingerprint-a",
+    )
+    assert (summary.checked, summary.pending, summary.errors, summary.outdated) == (1, 1, 1, 1)
+    latest_summary = store.check_summary(
+        account_key=account_key,
+        source_folder="INBOX",
+        uidvalidity=None,
+        scope_key="all",
+        current_rules_fingerprint="fingerprint-a",
+    )
+    assert (
+        latest_summary.checked,
+        latest_summary.pending,
+        latest_summary.errors,
+        latest_summary.outdated,
+    ) == (1, 0, 0, 0)
+
+    store.upsert_check(_check(4, fingerprint="fingerprint-a", checked_at="2026-01-03T00:00:00+00:00"))
+    refreshed = store.check_summary(
+        account_key=account_key,
+        source_folder="INBOX",
+        uidvalidity=42,
+        scope_key="all",
+        current_rules_fingerprint="fingerprint-a",
+    )
+    assert (refreshed.checked, refreshed.outdated) == (2, 0)
+
+
+def test_message_check_schema_contains_processing_metadata_only(tmp_path) -> None:
+    database = tmp_path / "progress.sqlite3"
+    store = ProgressStore(database)
+    store.upsert_check(_check(1))
+
+    with sqlite3.connect(database) as connection:
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(message_checks)")}
+    assert columns == {
+        "account_key",
+        "source_folder",
+        "uidvalidity",
+        "uid",
+        "scope_key",
+        "rules_fingerprint",
+        "status",
+        "outcome",
+        "winner_rule_id",
+        "configured_action",
+        "destination",
+        "classification_method",
+        "error_code",
+        "checked_at",
+    }
+    assert b"MAIL-BODY-SECRET" not in database.read_bytes()
+    assert check_scope_key(None) == "all"
+    assert check_scope_key("invoice") == "rule:invoice"
+
+
+def test_reset_folder_removes_check_history_for_only_that_account_and_folder(tmp_path) -> None:
+    store = ProgressStore(tmp_path / "progress.sqlite3")
+    account_key = account_identity_key(_settings())
+    other_account = account_identity_key(_settings(username="other@example.org"))
+    store.upsert_checks(
+        (
+            _check(1),
+            _check(2, source_folder="Archive"),
+            _check(3, account_key=other_account),
+        )
+    )
+    _begin(store)
+
+    assert store.reset_folder(account_key, "INBOX") == 1
+    assert store.checks_for_uids(
+        account_key=account_key,
+        source_folder="INBOX",
+        uidvalidity=42,
+        scope_key="all",
+        uids=(1,),
+    ) == {}
+    assert 2 in store.checks_for_uids(
+        account_key=account_key,
+        source_folder="Archive",
+        uidvalidity=42,
+        scope_key="all",
+        uids=(2,),
+    )
+    assert 3 in store.checks_for_uids(
+        account_key=other_account,
+        source_folder="INBOX",
+        uidvalidity=42,
+        scope_key="all",
+        uids=(3,),
+    )
+
+
+def test_schema_three_migration_imports_latest_trustworthy_results_idempotently(tmp_path) -> None:
+    database = tmp_path / "legacy-progress.sqlite3"
+    store = ProgressStore(database)
+    first = _begin(store)
+    store.record_result(first.id, uid=1, outcome="no_match")
+    store.record_result(
+        first.id,
+        uid=2,
+        outcome="kept",
+        winner_rule_id="keep-rule",
+        configured_action=RuleAction.KEEP,
+        applied=True,
+        confirmed=True,
+    )
+    store.record_result(first.id, uid=3, outcome="moved", applied=True, confirmed=True)
+    store.record_result(first.id, uid=4, outcome="error", error_code="RuntimeError")
+    latest = _begin(store, fingerprint="fingerprint-b", new_run=True)
+    store.record_result(latest.id, uid=1, outcome="no_match")
+    latest_result = store.get_result(latest.id, 1)
+
+    with sqlite3.connect(database) as connection:
+        connection.execute("DROP TABLE message_checks")
+        connection.execute("PRAGMA user_version = 3")
+
+    migrated = ProgressStore(database)
+    checks = migrated.checks_for_uids(
+        account_key=first.account_key,
+        source_folder="INBOX",
+        uidvalidity=42,
+        scope_key="all",
+        uids=(1, 2, 3, 4),
+    )
+    assert tuple(sorted(checks)) == (1, 2)
+    assert checks[1].rules_fingerprint == "fingerprint-b"
+    assert checks[1].checked_at == latest_result.processed_at
+    assert checks[2].status == "checked"
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
+
+    reopened = ProgressStore(database)
+    assert reopened.checks_for_uids(
+        account_key=first.account_key,
+        source_folder="INBOX",
+        uidvalidity=42,
+        scope_key="all",
+        uids=(1, 2, 3, 4),
+    ) == checks
+
+
 def test_schema_two_progress_database_migrates_action_results_and_counters(tmp_path) -> None:
     database = tmp_path / "legacy-progress.sqlite3"
     with sqlite3.connect(database) as connection:
@@ -307,7 +524,7 @@ def test_schema_two_progress_database_migrates_action_results_and_counters(tmp_p
     with sqlite3.connect(database) as connection:
         version = connection.execute("PRAGMA user_version").fetchone()[0]
 
-    assert version == 3
+    assert version == 4
     assert (run.acted_count, run.moved_count, run.deleted_count, run.kept_count) == (2, 1, 0, 1)
     assert (run.match_count, run.no_match_count, run.error_count) == (2, 1, 0)
     assert [result.outcome for result in results] == ["moved", "kept", "no_match"]

@@ -63,6 +63,8 @@ allows separate config files to use separate vaults. The configured path is used
 `auth set`, `auth status`, `auth delete`, `auth change-passphrase`, and runtime credential
 resolution.
 
+For an existing installation, see the [identity migration guide](migrating-from-imapledger.md) for default and custom vault path handling and credential copying.
+
 New stored credentials are not overwritten by default. If the account already exists in
 the selected backend, `auth set` fails without changing the config or secret. Use
 `--replace` to explicitly target only this account's credential in the selected backend.
@@ -101,6 +103,8 @@ VaultConfig applies this minimum when it creates a vault and when `auth change-p
 sets a new master passphrase. The minimum is not enforced while unlocking an existing vault.
 Changing the setting does not rewrite a vault or prevent its existing passphrase from
 unlocking it. The actual master passphrase is never written to TOML.
+
+Identity migration preserves the passphrase that unlocks an existing legacy vault, even when it is shorter than the configured minimum. The setting is retained and still applies to future vault creation and passphrase changes; migration does not weaken the normal Postlatch policy.
 
 Lowering the default is a deliberate security tradeoff. Argon2id slows offline guessing,
 but anyone with a copied encrypted vault can attack it offline. Adding digits or symbols

@@ -43,7 +43,7 @@ username = "holger@nahrstaedt.de"
 
 [imap.auth]
 source = "vault"
-vault_path = "~/.local/share/imapledger/credentials.enc"
+vault_path = "~/.local/share/postlatch/credentials.enc"
 vault_min_passphrase_length = 10
 """,
         encoding="utf-8",
@@ -54,7 +54,7 @@ vault_min_passphrase_length = 10
     assert settings.imap == ImapSettings(
         host="nahrstaedt.de",
         username="holger@nahrstaedt.de",
-        auth=ImapAuthSettings(AuthSource.VAULT, Path("~/.local/share/imapledger/credentials.enc"), 10),
+        auth=ImapAuthSettings(AuthSource.VAULT, Path("~/.local/share/postlatch/credentials.enc"), 10),
     )
     assert settings.mail == MailSettings()
     assert "spam" not in settings.__dataclass_fields__
@@ -267,7 +267,7 @@ def test_config_store_context_and_full_settings_round_trip(tmp_path: Path) -> No
     settings = Settings(
         imap=ImapSettings(host="imap.example.org", username="me@example.org"),
         mail=MailSettings(max_body_chars=12000),
-        config_store=ConfigStoreSettings("INBOX.imapledger.Config", 2_000_000),
+        config_store=ConfigStoreSettings("INBOX.postlatch.Config", 2_000_000),
     )
     rendered = render_settings(settings)
     path.write_text(rendered, encoding="utf-8")
@@ -277,7 +277,7 @@ def test_config_store_context_and_full_settings_round_trip(tmp_path: Path) -> No
         imap=settings.imap,
         store=settings.config_store,
     )
-    assert '[config_store]\nfolder = "INBOX.imapledger.Config"\nmax_file_bytes = 2000000' in rendered
+    assert '[config_store]\nfolder = "INBOX.postlatch.Config"\nmax_file_bytes = 2000000' in rendered
 
 
 def test_config_store_settings_validate_folder_and_size() -> None:

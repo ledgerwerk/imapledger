@@ -28,6 +28,7 @@ from postlatch.terminal.events import (
     ProgressInspectOutcome,
     ProgressPageRequest,
     RuleRunEffectRequest,
+    RuleRunExecutionOutcome,
     RuleRunPreflightOutcome,
 )
 from postlatch.terminal.jobs import (
@@ -344,7 +345,7 @@ def test_active_rule_job_blocks_active_config_pull_confirmation() -> None:
     from postlatch.terminal.state import ConfirmOverlay
 
     job = JobState("job-id", SimpleNamespace(folders=("INBOX",), apply=True), status="stop-requested")
-    token = ConfigPullToken("imapledger", "v1", Path("/tmp/config.toml"), "hash", True, "old", False)
+    token = ConfigPullToken("example-tool", "v1", Path("/tmp/config.toml"), "hash", True, "old", False)
     state = replace(
         initial_state("CONNECTED"),
         workspace=Workspace.CONFIG_LEDGER,
@@ -375,6 +376,34 @@ def test_rule_run_execution_failure_retains_apply_reconciliation_warning() -> No
     assert failed.status == "failed"
     assert "previously confirmed actions may already have completed" in failed.error_detail.lower()
 
+
+
+
+def test_rule_run_completion_reports_message_selection_statistics() -> None:
+    report = SimpleNamespace(
+        run=object(),
+        stopped_on_ambiguous_move=False,
+        stopped_by_user=False,
+        processed_count=8,
+        discovered_count=15,
+        skipped_history_count=7,
+    )
+    result = SimpleNamespace(results=(("INBOX", SimpleNamespace(report=report)),))
+    job = JobState("job-id", SimpleNamespace(folders=("INBOX",), apply=False))
+    state = replace(initial_state(), jobs=(job,))
+    outcome = RuleRunExecutionOutcome("job-id", result)
+    event = EffectEvent(
+        "jobs.rule-run.execute",
+        None,
+        RequestToken(session_generation=state.session_generation),
+        result=outcome,
+    )
+
+    completed = reduce_event(state, event)
+
+    assert completed.state.status == (
+        "Rule run completed: INBOX; processed=8 discovered=15 skipped_history=7"
+    )
 
 def test_history_retry_targets_the_saved_source_folder_and_only_errors() -> None:
     run = SimpleNamespace(

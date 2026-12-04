@@ -10,6 +10,7 @@ from postlatch.application.session import AppSession
 from postlatch.mail_service import MessageDetail
 from postlatch.mailbox import FolderInfo, MailboxItem
 from postlatch.message import MailMessage, MailSummary, parse_message
+from postlatch.progress_store import MessageCheckSummary
 from postlatch.terminal.app import TerminalRuntime
 from postlatch.terminal.components.detail_view import detail_rows
 from postlatch.terminal.components.footer import footer_fragments
@@ -253,16 +254,32 @@ def test_rules_footer_hints_follow_the_focused_panel() -> None:
     assert "Next rule item" not in rendered
 
 
-def test_rule_run_form_renders_multiselect_and_disabled_preview_option() -> None:
+def test_rule_run_form_renders_message_queues_and_local_history() -> None:
     overlay = RuleRunOverlay(
-        RuleRunDraft(folders=("INBOX",)),
+        RuleRunDraft(folders=("INBOX",), message_selection="outdated"),
         ("INBOX", "Archive\nInjected"),
         ("rule-a",),
+        history_summary=MessageCheckSummary(checked=3, pending=2, errors=1, outdated=4),
     )
     rendered = "".join(text for _, text in rule_run_form_fragments(overlay, width=80))
     assert "RULE RUN" in rendered
     assert "1 selected · INBOX" in rendered
-    assert "Retry errors disabled in Preview" in rendered
+    assert "Messages" in rendered
+    assert "Recheck outdated" in rendered
+    assert "Local history" in rendered
+    assert "Checked" in rendered and "3" in rendered
+    assert "Outdated" in rendered and "4" in rendered
+    assert "All message queues are available in Preview and Apply" in rendered
+    for selection, label in (
+        ("continue", "Continue"),
+        ("pending", "Pending actions"),
+        ("outdated", "Recheck outdated"),
+        ("errors", "Retry errors"),
+        ("all", "Recheck all"),
+    ):
+        selected_overlay = replace(overlay, draft=replace(overlay.draft, message_selection=selection))
+        selected_render = "".join(text for _, text in rule_run_form_fragments(selected_overlay, width=80))
+        assert label in selected_render
     assert "j/k field" in rendered
 
     form_footer = "".join(

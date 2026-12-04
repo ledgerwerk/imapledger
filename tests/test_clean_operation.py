@@ -109,6 +109,7 @@ def test_clean_operation_passes_request_and_reports_touched_folders(monkeypatch,
         "sort_direction": "oldest",
         "new_run": False,
         "retry_errors": False,
+        "message_selection": "continue",
         "on_result": None,
         "should_stop": None,
         "allow_delete": False,
@@ -119,5 +120,12 @@ def test_clean_request_rejects_unsafe_option_combinations() -> None:
     with pytest.raises(ValueError, match="--retry-errors requires --apply"):
         CleanRequest(folder="INBOX", retry_errors=True)
 
+    assert CleanRequest(folder="INBOX", apply=True, retry_errors=True).message_selection == "errors"
     with pytest.raises(ValueError, match="cannot be combined"):
         CleanRequest(folder="INBOX", apply=True, new_run=True, retry_errors=True)
+
+    with pytest.raises(ValueError, match="cannot be combined"):
+        CleanRequest(folder="INBOX", apply=True, retry_errors=True, message_selection="all")
+
+    with pytest.raises(ValueError, match="unsupported message selection"):
+        CleanRequest(folder="INBOX", message_selection="invalid")

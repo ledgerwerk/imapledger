@@ -12,7 +12,7 @@ from postlatch.learning_store import LearningStore
 from postlatch.mailbox import MailboxItem, MailboxRunMetadata
 from postlatch.message import MailMessage
 from postlatch.processing_engine import ProcessingEngine
-from postlatch.progress_store import ProgressStore, account_identity_key
+from postlatch.progress_store import MessageCheck, ProgressStore, account_identity_key
 from postlatch.routing_actions import RuleAction
 from postlatch.routing_config import load_routing_rules, write_routing_rules
 from postlatch.routing_evaluator import SemanticRoutingEvaluator
@@ -154,6 +154,7 @@ class _FakeMailbox:
         self.folder = "INBOX"
         self.writable = writable
         self.uids = list(uids)
+        self.fetch_calls: list[tuple[int, ...]] = []
         self.destinations = set(destinations)
         self.high_watermark_uid = max(uids, default=0)
         self.moved: list[tuple[int, str]] = []
@@ -186,6 +187,7 @@ class _FakeMailbox:
         return tuple(sorted(candidates, reverse=True)[:limit])
 
     def fetch_items(self, uids: tuple[int, ...], *, high_watermark_uid: int) -> tuple[MailboxItem, ...]:
+        self.fetch_calls.append(uids)
         return tuple(
             MailboxItem(
                 uid,
@@ -246,7 +248,35 @@ def _engine(monkeypatch, tmp_path, rules: RuleSet) -> tuple[ProcessingEngine, Pr
     return engine, store
 
 
-def test_preview_repeats_same_uids_without_advancing_progress_then_apply_checkpoints(tmp_path, monkeypatch) -> None:
+def _history_check(
+    engine: ProcessingEngine,
+    uid: int,
+    *,
+    status: str = "checked",
+    scope_key: str = "all",
+    uidvalidity: int = 7,
+    fingerprint: str = "old-fingerprint",
+) -> MessageCheck:
+    outcome = {"checked": "no_match", "pending": "would_move", "error": "error"}[status]
+    return MessageCheck(
+        account_key=engine.account_key,
+        source_folder="INBOX",
+        uidvalidity=uidvalidity,
+        uid=uid,
+        scope_key=scope_key,
+        rules_fingerprint=fingerprint,
+        status=status,
+        outcome=outcome,
+        winner_rule_id=None,
+        configured_action=None,
+        destination=None,
+        classification_method=None,
+        error_code=None,
+        checked_at="2026-01-01T00:00:00+00:00",
+    )
+
+
+def test_preview_persists_history_and_pending_apply_reevaluates(tmp_path, monkeypatch) -> None:
     _FakeEvaluator.failing_uids = set()
     _FakeEvaluator.matching_uids = {1}
     rules = _rules()
@@ -254,26 +284,200 @@ def test_preview_repeats_same_uids_without_advancing_progress_then_apply_checkpo
     mailbox = _FakeMailbox((1, 2), writable=True, destinations=("Invoices", "Archive"))
 
     preview = engine.run(mailbox, apply=False, limit=2, sort_direction="oldest")
-    repeated_preview = engine.run(mailbox, apply=False, limit=2, sort_direction="oldest")
+    checks = store.checks_for_uids(
+        account_key=engine.account_key,
+        source_folder="INBOX",
+        uidvalidity=7,
+        scope_key="all",
+        uids=(1, 2),
+    )
     assert tuple(result.uid for result in preview.messages) == (1, 2)
-    assert tuple(result.uid for result in repeated_preview.messages) == (1, 2)
     assert tuple(result.outcome for result in preview.messages) == ("would_move", "no_match")
-    assert preview.run.cursor_uid is None
-    assert preview.run.scanned_count == 0
+    assert (checks[1].status, checks[2].status) == ("pending", "checked")
+    assert (preview.discovered_count, preview.skipped_history_count, preview.processed_count) == (2, 0, 2)
     assert store.results(preview.run.id) == ()
-    assert mailbox.moved == []
+    assert mailbox.fetch_calls == [(1, 2)]
 
-    applied = engine.run(mailbox, apply=True, limit=2, sort_direction="oldest")
-    assert tuple(mailbox.moved) == ((1, "Invoices"),)
-    assert applied.run.scanned_count == 2
-    assert applied.run.match_count == 1
+    repeated = engine.run(mailbox, apply=False, limit=2, sort_direction="oldest")
+    assert repeated.messages == ()
+    assert (repeated.discovered_count, repeated.skipped_history_count, repeated.processed_count) == (2, 2, 0)
+    assert mailbox.fetch_calls == [(1, 2)]
+
+    applied = engine.run(
+        mailbox,
+        apply=True,
+        limit=2,
+        sort_direction="oldest",
+        message_selection="pending",
+    )
+    assert tuple(result.uid for result in applied.messages) == (1,)
+    assert mailbox.moved == [(1, "Invoices")]
+    assert mailbox.fetch_calls == [(1, 2), (1,)]
+    assert applied.run.scanned_count == 1
     assert applied.run.moved_count == 1
-    assert applied.run.status == "active"
+    assert applied.run.status == "completed"
+    assert store.get_result(applied.run.id, 1).outcome == "moved"
+    assert store.checks_for_uids(
+        account_key=engine.account_key,
+        source_folder="INBOX",
+        uidvalidity=7,
+        scope_key="all",
+        uids=(1,),
+    )[1].status == "checked"
 
-    completed = engine.run(mailbox, apply=True, sort_direction="oldest")
-    assert completed.run.status == "completed"
-    assert completed.run.scanned_count == 2
 
+def test_continue_skips_250_known_uids_and_processes_limit_of_1000_eligible(tmp_path, monkeypatch) -> None:
+    _FakeEvaluator.failing_uids = set()
+    _FakeEvaluator.matching_uids = set()
+    engine, store = _engine(monkeypatch, tmp_path, _rules())
+    mailbox = _FakeMailbox(tuple(range(1, 2001)), writable=True, destinations=("Invoices",))
+    store.upsert_checks(tuple(_history_check(engine, uid) for uid in range(1, 251)))
+
+    first = engine.run(mailbox, apply=False, limit=1000, sort_direction="oldest")
+    first_uids = tuple(result.uid for result in first.messages)
+    assert first_uids == tuple(range(251, 1251))
+    assert (first.discovered_count, first.skipped_history_count, first.processed_count) == (1250, 250, 1000)
+    assert all(uid > 250 for batch in mailbox.fetch_calls for uid in batch)
+
+    second = engine.run(mailbox, apply=False, limit=1000, sort_direction="oldest")
+    assert tuple(result.uid for result in second.messages) == tuple(range(1251, 2001))
+    assert (second.skipped_history_count, second.processed_count) == (1250, 750)
+    assert second.exhausted is True
+    assert all(uid > 250 for batch in mailbox.fetch_calls for uid in batch)
+
+
+def test_continue_skips_errors_and_errors_selection_retries_them(tmp_path, monkeypatch) -> None:
+    _FakeEvaluator.failing_uids = {1}
+    _FakeEvaluator.matching_uids = set()
+    engine, store = _engine(monkeypatch, tmp_path, _rules())
+    mailbox = _FakeMailbox((1, 2), writable=True)
+
+    first = engine.run(mailbox, apply=False, limit=2, sort_direction="oldest")
+    checks = store.checks_for_uids(
+        account_key=engine.account_key,
+        source_folder="INBOX",
+        uidvalidity=7,
+        scope_key="all",
+        uids=(1, 2),
+    )
+    assert checks[1].status == "error"
+    assert checks[2].status == "checked"
+    assert len(first.messages) == 2
+
+    continued = engine.run(mailbox, apply=False, limit=2, sort_direction="oldest")
+    assert continued.messages == ()
+    assert continued.skipped_history_count == 2
+    assert mailbox.fetch_calls == [(1, 2)]
+
+    _FakeEvaluator.failing_uids = set()
+    retried = engine.run(
+        mailbox,
+        apply=False,
+        limit=2,
+        sort_direction="oldest",
+        message_selection="errors",
+    )
+    assert tuple(result.uid for result in retried.messages) == (1,)
+    assert retried.messages[0].outcome == "no_match"
+    assert store.checks_for_uids(
+        account_key=engine.account_key,
+        source_folder="INBOX",
+        uidvalidity=7,
+        scope_key="all",
+        uids=(1,),
+    )[1].status == "checked"
+
+
+def test_pending_apply_uses_current_rules_not_preview_destination(tmp_path, monkeypatch) -> None:
+    _FakeEvaluator.failing_uids = set()
+    _FakeEvaluator.matching_uids = {1}
+    engine, store = _engine(monkeypatch, tmp_path, _rules(destination="Invoices"))
+    mailbox = _FakeMailbox((1,), writable=True, destinations=("Invoices", "Archive"))
+    preview = engine.run(mailbox, apply=False, sort_direction="oldest")
+    assert preview.messages[0].outcome == "would_move"
+
+    changed_engine = ProcessingEngine(settings=_settings(), rules=_rules(destination="Archive"), progress_store=store)
+    applied = changed_engine.run(
+        mailbox,
+        apply=True,
+        sort_direction="oldest",
+        message_selection="pending",
+    )
+    assert applied.messages[0].destination == "Archive"
+    assert mailbox.moved == [(1, "Archive")]
+    assert mailbox.fetch_calls == [(1,), (1,)]
+    check = store.checks_for_uids(
+        account_key=changed_engine.account_key,
+        source_folder="INBOX",
+        uidvalidity=7,
+        scope_key="all",
+        uids=(1,),
+    )[1]
+    assert check.status == "checked"
+    assert check.rules_fingerprint == applied.run.rules_fingerprint
+
+
+def test_continue_history_isolated_by_uidvalidity_scope_and_sort_direction(tmp_path, monkeypatch) -> None:
+    _FakeEvaluator.failing_uids = set()
+    _FakeEvaluator.matching_uids = set()
+    engine, store = _engine(monkeypatch, tmp_path, _rules())
+    mailbox = _FakeMailbox((1, 2, 3), writable=True, destinations=("Invoices",))
+    store.upsert_checks(
+        (
+            _history_check(engine, 1, uidvalidity=42),
+            _history_check(engine, 2, scope_key="rule:invoice"),
+        )
+    )
+
+    newest = engine.run(mailbox, apply=False, limit=1, sort_direction="newest")
+    assert tuple(result.uid for result in newest.messages) == (3,)
+    older = engine.run(mailbox, apply=False, limit=1, sort_direction="oldest")
+    assert tuple(result.uid for result in older.messages) == (1,)
+    scoped = engine.run(mailbox, apply=False, limit=1, sort_direction="oldest")
+    assert tuple(result.uid for result in scoped.messages) == (2,)
+
+    current_scope = store.checks_for_uids(
+        account_key=engine.account_key,
+        source_folder="INBOX",
+        uidvalidity=7,
+        scope_key="all",
+        uids=(1, 2, 3),
+    )
+    assert set(current_scope) == {1, 2, 3}
+
+
+def test_outdated_selection_is_explicit_and_all_rechecks_every_message(tmp_path, monkeypatch) -> None:
+    _FakeEvaluator.failing_uids = set()
+    _FakeEvaluator.matching_uids = set()
+    engine, store = _engine(monkeypatch, tmp_path, _rules())
+    mailbox = _FakeMailbox((10, 11, 12), writable=True)
+    current_fingerprint = _FakeEvaluator().fingerprint(engine.rules)
+    store.upsert_checks(
+        (
+            _history_check(engine, 10, fingerprint="old-fingerprint"),
+            _history_check(engine, 11, fingerprint=current_fingerprint),
+            _history_check(engine, 12, status="pending", fingerprint=current_fingerprint),
+        )
+    )
+
+    continued = engine.run(mailbox, apply=False, sort_direction="oldest")
+    assert continued.messages == ()
+    assert continued.skipped_history_count == 3
+    assert mailbox.fetch_calls == []
+
+    outdated = engine.run(mailbox, apply=False, sort_direction="oldest", message_selection="outdated")
+    assert tuple(result.uid for result in outdated.messages) == (10,)
+    check = store.checks_for_uids(
+        account_key=engine.account_key,
+        source_folder="INBOX",
+        uidvalidity=7,
+        scope_key="all",
+        uids=(10,),
+    )[10]
+    assert check.rules_fingerprint == current_fingerprint
+
+    all_messages = engine.run(mailbox, apply=False, sort_direction="oldest", message_selection="all")
+    assert tuple(result.uid for result in all_messages.messages) == (10, 11, 12)
 
 def test_single_rule_nonmatch_is_checkpointed_without_moving(tmp_path, monkeypatch) -> None:
     _FakeEvaluator.failing_uids = set()
@@ -301,6 +505,13 @@ def test_retry_errors_reuses_run_and_replaces_error_with_confirmed_move(tmp_path
     assert first.run.status == "completed"
     assert first.run.error_count == 1
     assert store.errors(first.run.id)[0].error_code == "RuntimeError"
+    assert store.checks_for_uids(
+        account_key=engine.account_key,
+        source_folder="INBOX",
+        uidvalidity=7,
+        scope_key="all",
+        uids=(1,),
+    )[1].status == "error"
     assert mailbox.moved == []
 
     _FakeEvaluator.failing_uids = set()
@@ -312,6 +523,13 @@ def test_retry_errors_reuses_run_and_replaces_error_with_confirmed_move(tmp_path
     assert retried.run.status == "completed"
     assert retried.run.error_count == 0
     assert retried.run.moved_count == 1
+    assert store.checks_for_uids(
+        account_key=engine.account_key,
+        source_folder="INBOX",
+        uidvalidity=7,
+        scope_key="all",
+        uids=(1,),
+    )[1].status == "checked"
     assert store.get_result(first.run.id, 1).error_code is None
 
 
@@ -565,7 +783,7 @@ def test_learned_matcher_resolves_later_message_without_jev(tmp_path, monkeypatc
         _FakeMailbox((1,), writable=False, destinations=("Invoices",)),
         apply=False,
         sort_direction="oldest",
-        new_run=True,
+        message_selection="all",
     )
 
     assert second_report.matcher_classifications == 1
