@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from imapledger.config_diff import DiffDirection, render_config_diff
+from postlatch.config_diff import DiffDirection, render_config_diff
 
 
 def test_local_to_imap_diff_has_literal_local_first_orientation() -> None:

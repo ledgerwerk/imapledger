@@ -3,14 +3,15 @@ from __future__ import annotations
 from dataclasses import FrozenInstanceError
 
 import pytest
-from imapledger.application import (
+
+from postlatch.application import (
     FolderCreateRequest,
     FolderDeleteRequest,
     FolderManagementOperation,
     FolderMutationResult,
     FolderRenameRequest,
 )
-from imapledger.config import ImapSettings, Settings
+from postlatch.config import ImapSettings, Settings
 
 
 class FakeFolderManager:

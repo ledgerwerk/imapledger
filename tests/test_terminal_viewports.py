@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from imapledger.mail_service import MessageDetail
-from imapledger.mailbox import MailboxItem
-from imapledger.message import MailMessage, MailSummary
-from imapledger.terminal.reducer import reduce
-from imapledger.terminal.state import MailPanel, PageState, WorkbenchState
-from imapledger.terminal.viewports import Viewport
+from postlatch.mail_service import MessageDetail
+from postlatch.mailbox import MailboxItem
+from postlatch.message import MailMessage, MailSummary
+from postlatch.terminal.reducer import reduce
+from postlatch.terminal.state import MailPanel, PageState, WorkbenchState
+from postlatch.terminal.viewports import Viewport
 
 
 def test_viewport_move_page_and_end_navigation() -> None:

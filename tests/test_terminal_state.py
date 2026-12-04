@@ -1,9 +1,10 @@
 import pytest
-from imapledger.mailbox import FolderInfo
-from imapledger.terminal.components.editor import editor_prompt
-from imapledger.terminal.reducer import reduce
-from imapledger.terminal.rule_run_form import RULE_RUN_LIMIT_CHOICES, RuleRunDraft
-from imapledger.terminal.state import ConfirmOverlay, EditorOverlay, UiMode, WorkbenchState, Workspace
+
+from postlatch.mailbox import FolderInfo
+from postlatch.terminal.components.editor import editor_prompt
+from postlatch.terminal.reducer import reduce
+from postlatch.terminal.rule_run_form import RULE_RUN_LIMIT_CHOICES, RuleRunDraft
+from postlatch.terminal.state import ConfirmOverlay, EditorOverlay, UiMode, WorkbenchState, Workspace
 
 
 def test_workspace_actions_update_state_without_effects() -> None:

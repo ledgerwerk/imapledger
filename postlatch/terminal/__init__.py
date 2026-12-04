@@ -1,4 +1,4 @@
-"""Keyboard-first terminal frontend for imapledger."""
+"""Keyboard-first terminal frontend for postlatch."""
 
 from .app import TerminalRuntime, run
 

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import pytest
-from imapledger.evidence import build_message_evidence
-from imapledger.message import MailMessage
-from imapledger.routing_actions import RuleAction
-from imapledger.routing_models import EvaluationState, RoutingModelError
-from imapledger.rule_recipes import (
+from pyjev.decisions import NoulDecision
+
+from postlatch.evidence import build_message_evidence
+from postlatch.message import MailMessage
+from postlatch.routing_actions import RuleAction
+from postlatch.routing_models import EvaluationState, RoutingModelError
+from postlatch.rule_recipes import (
     SIGNAL_NAMES,
     SpamRecipe,
     get_recipe,
@@ -13,7 +15,6 @@ from imapledger.rule_recipes import (
     list_recipes,
     materialize_recipe,
 )
-from pyjev.decisions import NoulDecision
 
 
 def _evidence(*, spam_flag: str = "", subject: str = "subject"):

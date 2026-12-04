@@ -3,12 +3,13 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from imapledger.config import ImapSettings, Settings
-from imapledger.mailbox import DeleteResult, MailboxSnapshot, MoveResult
-from imapledger.routing_action_service import RoutingActionService
-from imapledger.routing_actions import RuleAction
-from imapledger.routing_config import rules_fingerprint
-from imapledger.routing_models import (
+
+from postlatch.config import ImapSettings, Settings
+from postlatch.mailbox import DeleteResult, MailboxSnapshot, MoveResult
+from postlatch.routing_action_service import RoutingActionService
+from postlatch.routing_actions import RuleAction
+from postlatch.routing_config import rules_fingerprint
+from postlatch.routing_models import (
     ClassificationMethod,
     EvaluationState,
     RoutingPlan,
@@ -17,7 +18,7 @@ from imapledger.routing_models import (
     RuleSet,
     RuleType,
 )
-from imapledger.rules import RuleMatch
+from postlatch.rules import RuleMatch
 
 
 def _settings() -> Settings:

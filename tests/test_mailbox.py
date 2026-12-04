@@ -3,7 +3,8 @@ from email import policy
 from email.parser import BytesHeaderParser
 
 import pytest
-from imapledger.mailbox import (
+
+from postlatch.mailbox import (
     BrowserMailbox,
     DeleteResult,
     FolderCatalog,
@@ -24,7 +25,6 @@ from imapledger.mailbox import (
     join_folder_name,
     validate_folder_leaf,
 )
-
 from tests.fakes import FolderAwareFakeClient
 from tests.fakes import raw_message as _folder_raw_message
 

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from imapledger.learning_store import LearningStore, default_learning_path
+from postlatch.learning_store import LearningStore, default_learning_path
 
 
 def test_learning_store_keys_history_by_rule_fingerprint_and_candidate(tmp_path) -> None:
@@ -84,4 +84,4 @@ def test_learning_store_upserts_latest_decision_and_touches_last_seen(tmp_path) 
 
 def test_default_learning_path_uses_xdg_state_home(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
-    assert default_learning_path() == tmp_path / "imapledger" / "learning.sqlite3"
+    assert default_learning_path() == tmp_path / "postlatch" / "learning.sqlite3"

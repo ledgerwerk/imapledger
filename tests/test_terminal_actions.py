@@ -1,5 +1,5 @@
-from imapledger.terminal.actions import action_context, action_for_key, visible_actions
-from imapledger.terminal.state import EditorOverlay, MailPanel, UiMode, WorkbenchState, Workspace
+from postlatch.terminal.actions import action_context, action_for_key, visible_actions
+from postlatch.terminal.state import EditorOverlay, MailPanel, UiMode, WorkbenchState, Workspace
 
 
 def test_global_workspace_keys_resolve_without_focus_traversal() -> None:
@@ -25,9 +25,9 @@ def test_action_context_and_multi_key_resolution() -> None:
 
 
 def test_sequence_aliases_are_visible_and_palette_actions_follow_context() -> None:
-    from imapledger.terminal.components.command_palette import matching_actions
-    from imapledger.terminal.components.footer import footer_fragments
-    from imapledger.terminal.components.help import help_fragments
+    from postlatch.terminal.components.command_palette import matching_actions
+    from postlatch.terminal.components.footer import footer_fragments
+    from postlatch.terminal.components.help import help_fragments
 
     detail = WorkbenchState(workspace=Workspace.MAIL, mail_panel=MailPanel.DETAIL)
     help_state = WorkbenchState(workspace=Workspace.MAIL, mail_panel=MailPanel.DETAIL, mode=UiMode.HELP)
@@ -85,7 +85,7 @@ def test_mail_action_resolution_respects_active_panel() -> None:
 def test_connect_resolution_reserves_disabled_contextual_key() -> None:
     from types import SimpleNamespace
 
-    from imapledger.terminal.actions import resolve_key
+    from postlatch.terminal.actions import resolve_key
 
     mail = WorkbenchState(system_info=SimpleNamespace(host="imap.example.org", auth_source="vault"))
     connect = resolve_key("s", mail)
@@ -101,8 +101,8 @@ def test_connect_resolution_reserves_disabled_contextual_key() -> None:
 def test_keyring_connect_is_immediate_and_missing_configuration_is_disabled() -> None:
     from types import SimpleNamespace
 
-    from imapledger.terminal.actions import resolve_key
-    from imapledger.terminal.reducer import reduce
+    from postlatch.terminal.actions import resolve_key
+    from postlatch.terminal.reducer import reduce
 
     keyring = WorkbenchState(system_info=SimpleNamespace(host="imap.example.org", auth_source="keyring"))
     transition = reduce(keyring, "system.connect")
@@ -116,8 +116,8 @@ def test_keyring_connect_is_immediate_and_missing_configuration_is_disabled() ->
 def test_connect_editor_from_mail_validates_secret() -> None:
     from types import SimpleNamespace
 
-    from imapledger.terminal.reducer import reduce
-    from imapledger.terminal.state import EditorOverlay, UiMode
+    from postlatch.terminal.reducer import reduce
+    from postlatch.terminal.state import EditorOverlay, UiMode
 
     state = WorkbenchState(system_info=SimpleNamespace(host="imap.example.org", auth_source="vault"))
     opened = reduce(state, "system.connect").state
@@ -135,7 +135,7 @@ def test_connect_editor_from_mail_validates_secret() -> None:
 def test_connect_is_disabled_with_missing_credential() -> None:
     from types import SimpleNamespace
 
-    from imapledger.terminal.actions import resolve_key
+    from postlatch.terminal.actions import resolve_key
 
     state = WorkbenchState(
         connection_status="CREDENTIAL_MISSING",
@@ -149,7 +149,7 @@ def test_connect_is_disabled_with_missing_credential() -> None:
 def test_palette_includes_unavailable_actions_with_reason() -> None:
     from types import SimpleNamespace
 
-    from imapledger.terminal.components.command_palette import matching_actions
+    from postlatch.terminal.components.command_palette import matching_actions
 
     state = WorkbenchState(
         connection_status="CONNECTED",

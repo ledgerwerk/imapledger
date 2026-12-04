@@ -1379,7 +1379,7 @@ def _reduce_config_system(state: WorkbenchState, action_id: str, value: object) 
             from .system_editor import setup_editor_text
 
             settings = getattr(info, "settings", None)
-            path = Path(getattr(info, "config_path", "imapledger.toml"))
+            path = Path(getattr(info, "config_path", "postlatch.toml"))
             overlay = EditorOverlay(
                 "system.setup",
                 "Set up or edit connection",

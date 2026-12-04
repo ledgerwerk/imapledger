@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import pytest
-from imapledger.message import MailMessage
-from imapledger.routing_actions import RuleAction
-from imapledger.routing_evaluator import SemanticRoutingEvaluator
-from imapledger.routing_models import (
+from pyjev.decisions import BundleDecision
+from pyjev.results import BundleResult, NoulResult
+
+from postlatch.message import MailMessage
+from postlatch.routing_actions import RuleAction
+from postlatch.routing_evaluator import SemanticRoutingEvaluator
+from postlatch.routing_models import (
     ClassificationMethod,
     EvaluationState,
     MatcherOrigin,
@@ -15,10 +18,8 @@ from imapledger.routing_models import (
     RuleSet,
     RuleType,
 )
-from imapledger.rule_recipes.spam import SIGNAL_NAMES
-from imapledger.rules import RuleMatch
-from pyjev.decisions import BundleDecision
-from pyjev.results import BundleResult, NoulResult
+from postlatch.rule_recipes.spam import SIGNAL_NAMES
+from postlatch.rules import RuleMatch
 
 
 class FakeJev:
@@ -57,13 +58,13 @@ class FakeJev:
 
 
 def _install_jev(monkeypatch: pytest.MonkeyPatch, fake: FakeJev) -> None:
-    import imapledger.routing_evaluator as evaluator_module
+    import postlatch.routing_evaluator as evaluator_module
 
     monkeypatch.setattr(evaluator_module, "new_decision_engine", lambda: fake)
 
 
 def test_new_decision_engine_selects_typesafe_provider(monkeypatch: pytest.MonkeyPatch) -> None:
-    import imapledger.jev_runtime as runtime
+    import postlatch.jev_runtime as runtime
 
     calls = []
 
@@ -252,7 +253,7 @@ def test_deterministic_header_rule_needs_no_model_request(monkeypatch: pytest.Mo
 
 
 def test_matcher_fast_path_does_not_construct_jev(monkeypatch: pytest.MonkeyPatch) -> None:
-    import imapledger.routing_evaluator as evaluator_module
+    import postlatch.routing_evaluator as evaluator_module
 
     constructions = 0
 
@@ -452,7 +453,7 @@ def test_recipe_revision_stales_learned_matcher_and_falls_back_to_jev(
 ) -> None:
     from dataclasses import replace
 
-    from imapledger.rule_recipes.spam import SPAM_RECIPE_SPEC, SpamRecipe
+    from postlatch.rule_recipes.spam import SPAM_RECIPE_SPEC, SpamRecipe
 
     base = _spam_rule()
     matcher = RuleMatcher(

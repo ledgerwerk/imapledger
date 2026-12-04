@@ -4,16 +4,19 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-from imapledger.config import ImapSettings, Settings
-from imapledger.learning_store import LearningStore
-from imapledger.mailbox import MailboxItem, MailboxRunMetadata
-from imapledger.message import MailMessage
-from imapledger.processing_engine import ProcessingEngine
-from imapledger.progress_store import ProgressStore, account_identity_key
-from imapledger.routing_actions import RuleAction
-from imapledger.routing_config import load_routing_rules, write_routing_rules
-from imapledger.routing_evaluator import SemanticRoutingEvaluator
-from imapledger.routing_models import (
+from pyjev.decisions import BundleDecision, ChoiceDecision
+from pyjev.results import BundleResult, ChoiceResult, NoulResult
+
+from postlatch.config import ImapSettings, Settings
+from postlatch.learning_store import LearningStore
+from postlatch.mailbox import MailboxItem, MailboxRunMetadata
+from postlatch.message import MailMessage
+from postlatch.processing_engine import ProcessingEngine
+from postlatch.progress_store import ProgressStore, account_identity_key
+from postlatch.routing_actions import RuleAction
+from postlatch.routing_config import load_routing_rules, write_routing_rules
+from postlatch.routing_evaluator import SemanticRoutingEvaluator
+from postlatch.routing_models import (
     ClassificationMethod,
     EvaluationState,
     LearningMode,
@@ -25,9 +28,7 @@ from imapledger.routing_models import (
     RuleSet,
     RuleType,
 )
-from imapledger.rules import RuleMatch
-from pyjev.decisions import BundleDecision, ChoiceDecision
-from pyjev.results import BundleResult, ChoiceResult, NoulResult
+from postlatch.rules import RuleMatch
 
 
 class _FakeEvaluator:
@@ -239,7 +240,7 @@ def _rules(
 
 
 def _engine(monkeypatch, tmp_path, rules: RuleSet) -> tuple[ProcessingEngine, ProgressStore]:
-    monkeypatch.setattr("imapledger.processing_engine.SemanticRoutingEvaluator", _FakeEvaluator)
+    monkeypatch.setattr("postlatch.processing_engine.SemanticRoutingEvaluator", _FakeEvaluator)
     store = ProgressStore(tmp_path / "progress.sqlite3")
     engine = ProcessingEngine(settings=_settings(), rules=rules, progress_store=store)
     return engine, store
@@ -453,7 +454,7 @@ def _learning_rules(*, max_calls: int = 20, definition: str = "Invoice notices")
 
 
 def _learning_engine(monkeypatch, tmp_path, rules: RuleSet, jev: _FakeLearningJev, rules_path=None):
-    monkeypatch.setattr("imapledger.processing_engine.SemanticRoutingEvaluator", _LearningEvaluator)
+    monkeypatch.setattr("postlatch.processing_engine.SemanticRoutingEvaluator", _LearningEvaluator)
     monkeypatch.setattr(_LearningEvaluator, "matching_uids", {1, 2})
     store = ProgressStore(tmp_path / "progress.sqlite3")
     engine = ProcessingEngine(
@@ -526,8 +527,8 @@ def test_learned_matcher_resolves_later_message_without_jev(tmp_path, monkeypatc
     write_routing_rules(rules, rules_path)
     progress_path = tmp_path / "progress.sqlite3"
     learning_path = tmp_path / "learning.sqlite3"
-    monkeypatch.setattr("imapledger.processing_engine.SemanticRoutingEvaluator", SemanticRoutingEvaluator)
-    monkeypatch.setattr("imapledger.routing_evaluator.new_decision_engine", lambda: jev)
+    monkeypatch.setattr("postlatch.processing_engine.SemanticRoutingEvaluator", SemanticRoutingEvaluator)
+    monkeypatch.setattr("postlatch.routing_evaluator.new_decision_engine", lambda: jev)
     first_engine = ProcessingEngine(
         settings=_settings(),
         rules=rules,
@@ -551,7 +552,7 @@ def test_learned_matcher_resolves_later_message_without_jev(tmp_path, monkeypatc
     def unexpected_jev():
         raise AssertionError("JEV must not be constructed after the learned Matcher hits")
 
-    monkeypatch.setattr("imapledger.routing_evaluator.new_decision_engine", unexpected_jev)
+    monkeypatch.setattr("postlatch.routing_evaluator.new_decision_engine", unexpected_jev)
     second_engine = ProcessingEngine(
         settings=_settings(),
         rules=learned_rules,
@@ -705,7 +706,7 @@ def test_matcher_classification_telemetry_is_reported_without_learning_state(tmp
                 winner_matcher_id="migrated-001",
             )
 
-    monkeypatch.setattr("imapledger.processing_engine.SemanticRoutingEvaluator", MatcherEvaluator)
+    monkeypatch.setattr("postlatch.processing_engine.SemanticRoutingEvaluator", MatcherEvaluator)
     store = ProgressStore(tmp_path / "progress.sqlite3")
     engine = ProcessingEngine(settings=_settings(), rules=_rules(), progress_store=store)
     report = engine.run(

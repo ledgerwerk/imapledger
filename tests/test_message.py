@@ -1,4 +1,4 @@
-from imapledger.message import parse_message
+from postlatch.message import parse_message
 
 
 def test_parse_plain_text_ignores_attachment() -> None:

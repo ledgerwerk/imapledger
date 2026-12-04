@@ -4,8 +4,9 @@ import ast
 import tomllib
 from pathlib import Path
 
-from imapledger import cli
 from typer.testing import CliRunner
+
+from postlatch import cli
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -42,11 +43,11 @@ def test_project_does_not_package_the_retired_frontend_or_depend_on_its_framewor
     dependencies = project["project"]["dependencies"]
 
     assert not any(legacy_package in dependency.lower() for dependency in dependencies)
-    assert not (ROOT / "imapledger" / "tui").exists()
+    assert not (ROOT / "postlatch" / "tui").exists()
 
 
 def test_production_and_test_sources_do_not_import_the_retired_frontend() -> None:
-    python_files = tuple((ROOT / "imapledger").rglob("*.py")) + tuple((ROOT / "tests").rglob("*.py"))
+    python_files = tuple((ROOT / "postlatch").rglob("*.py")) + tuple((ROOT / "tests").rglob("*.py"))
     violations = {
         f"{path.relative_to(ROOT)}:{line}: {module}" for path in python_files for line, module in _legacy_imports(path)
     }

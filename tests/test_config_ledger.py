@@ -7,26 +7,26 @@ from email.policy import default
 from pathlib import Path
 
 import pytest
-from imapledger.config import ConfigStoreSettings
-from imapledger.config_diff import DiffDirection
-from imapledger.config_errors import (
+
+from postlatch.config import ConfigStoreSettings
+from postlatch.config_diff import DiffDirection
+from postlatch.config_errors import (
     ConfigHistoryConflictError,
     ConfigLedgerError,
     ConfigSnapshotIntegrityError,
     SensitiveConfigError,
 )
-from imapledger.config_ledger import (
+from postlatch.config_ledger import (
     ConfigLedger,
     ConfigOverwriteConfirmationRequired,
     ConfigToolStatus,
 )
-from imapledger.config_mailbox import ConfigStoreMailbox
-from imapledger.config_snapshot import create_snapshot, serialize_snapshot
-
+from postlatch.config_mailbox import ConfigStoreMailbox
+from postlatch.config_snapshot import create_snapshot, serialize_snapshot
 from tests.fakes import ConfigStoreFakeClient
 
 STORE_FOLDER = "INBOX.imapledger.Config"
-HOME = Path("/tmp/imapledger-test-home")
+HOME = Path("/tmp/postlatch-test-home")
 
 
 @contextmanager
@@ -117,7 +117,7 @@ def test_list_reports_conflicts_and_corrupt_metadata(tmp_path: Path) -> None:
     assert summary.status is ConfigToolStatus.CONFLICT
     assert summary.current == "2 heads"
 
-    malformed = _stored(4, root)[1].replace(b"X-Imapledger-Schema: 1", b"X-Imapledger-Schema: 8", 1)
+    malformed = _stored(4, root)[1].replace(b"X-Postlatch-Schema: 1", b"X-Postlatch-Schema: 8", 1)
     with _service(tmp_path, {4: malformed}) as (service, _, _):
         corrupt = service.list_tools()[0]
     assert corrupt.status is ConfigToolStatus.CORRUPT

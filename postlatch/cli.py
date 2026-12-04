@@ -11,6 +11,7 @@ from rich.table import Table
 from rich.text import Text
 
 from .application.doctor import DoctorOperation, DoctorRequest
+from .application.identity_migration import IdentityMigrationError, IdentityMigrationOperation
 from .application.progress import ProgressOperation
 from .application.rule_run import RuleEvaluationOperation, RuleRunOperation, RuleRunRequest
 from .application.rules import (
@@ -80,7 +81,24 @@ from .rule_recipes import get_recipe, list_recipes, materialize_recipe
 from .rules import RuleMatch, describe_match
 
 app = typer.Typer(no_args_is_help=True, help="Manage IMAP connections and ordered mail rules.")
-config_app = typer.Typer(help="Inspect imapledger configuration.")
+config_app = typer.Typer(help="Inspect postlatch configuration.")
+migrate_app = typer.Typer(no_args_is_help=True, help="Migrate legacy application data safely.")
+app.add_typer(migrate_app, name="migrate")
+
+
+@app.callback()
+def detect_legacy_installation(ctx: typer.Context) -> None:
+    if ctx.invoked_subcommand in {"migrate", "config"}:
+        return
+    operation = IdentityMigrationOperation()
+    if operation.legacy_config.is_file() and not operation.new_config.exists():
+        err_console.print("Legacy imapledger configuration detected:", markup=False)
+        err_console.print(f"  {operation.legacy_config}", markup=False)
+        err_console.print("Postlatch uses:", markup=False)
+        err_console.print(f"  {operation.new_config}", markup=False)
+        err_console.print("Run `postlatch migrate from-imapledger --preview` to inspect the migration.", markup=False)
+
+
 app.add_typer(config_app, name="config")
 auth_app = typer.Typer(help="Store and inspect IMAP credentials.")
 app.add_typer(auth_app, name="auth")
@@ -96,6 +114,42 @@ mail_app = typer.Typer(help="Deprecated category-classification commands.")
 app.add_typer(mail_app, name="mail")
 console = Console()
 err_console = Console(stderr=True)
+
+
+@migrate_app.command("from-imapledger")
+def migrate_from_imapledger(
+    preview: bool = typer.Option(False, "--preview", help="Show planned migration without writing."),
+    apply: bool = typer.Option(False, "--apply", help="Apply the migration and retain legacy data."),
+) -> None:
+    if preview == apply:
+        err_console.print("Choose exactly one of --preview or --apply.", markup=False)
+        raise typer.Exit(2)
+    operation = IdentityMigrationOperation()
+    try:
+        if preview:
+            result = operation.preview()
+            if not result.items:
+                console.print("No legacy imapledger data found.", markup=False)
+                return
+            console.print("Legacy imapledger installation found", markup=False)
+            for item in result.items:
+                console.print(f"{item.kind}: {item.status}", markup=False)
+                console.print(f"  {item.source}", markup=False)
+                console.print(f"  -> {item.destination}", markup=False)
+            for conflict in result.conflicts:
+                err_console.print(f"Conflict: {conflict}", markup=False)
+            console.print("Legacy files will be retained. No IMAP connection will be made.", markup=False)
+            return
+        passphrase = (
+            getpass.getpass("Legacy vault passphrase: ") if operation.preview().requires_vault_passphrase else None
+        )
+        result = operation.apply(passphrase=passphrase)
+    except IdentityMigrationError as exc:
+        err_console.print(f"Migration error: {exc}", markup=False)
+        raise typer.Exit(2) from exc
+    for item in result.items:
+        console.print(f"{item.kind}: {item.status}", markup=False)
+    console.print("Legacy data retained. Migration complete.", markup=False)
 
 
 @config_app.command("show")
@@ -131,7 +185,7 @@ def init_config(
         raise typer.BadParameter(str(exc)) from exc
     console.print(f"Connection configuration written: {path}", markup=False)
     console.print("No mail rules are configured.", markup=False)
-    console.print("Run `imapledger rule recipe list` or open `imapledger ui` to add rules.", markup=False)
+    console.print("Run `postlatch rule recipe list` or open `postlatch ui` to add rules.", markup=False)
 
 
 def _load_auth_settings(config: Path) -> Settings:
@@ -260,8 +314,8 @@ def auth_status(
         if not status.backend_available:
             console.print("available: no", markup=False)
             console.print(f"reason: {status.reason or 'the OS keyring is unavailable'}", markup=False)
-            console.print("hint: pip install 'imapledger[keyring]'", markup=False)
-            console.print("alternative: imapledger auth set --storage vault", markup=False)
+            console.print("hint: pip install 'postlatch[keyring]'", markup=False)
+            console.print("alternative: postlatch auth set --storage vault", markup=False)
             return
         console.print(f"backend: {status.backend_name or 'unknown'}", markup=False)
         console.print("available: yes", markup=False)
@@ -1660,7 +1714,7 @@ def doctor(
     verbose: bool = typer.Option(False, "-v", "--verbose", help="Print safe IMAP operation progress"),
 ) -> None:
     """Check IMAP access and requirements of the configured rules."""
-    console.print("imapledger doctor")
+    console.print("postlatch doctor")
     try:
         settings = load_settings(config)
         rules = load_routing_rules(routing_rules_path_for_config(config))
@@ -1963,7 +2017,7 @@ def explain(
 ) -> None:
     """Explain that legacy category classification has been replaced by rules."""
     err_console.print(
-        "`explain` was removed. Use `imapledger rule evaluate --folder FOLDER --uid UID`.",
+        "`explain` was removed. Use `postlatch rule evaluate --folder FOLDER --uid UID`.",
         markup=False,
     )
     raise typer.Exit(2)
@@ -1978,7 +2032,7 @@ def mail_classify(
 ) -> None:
     """Guide users from the retired category classifier to ordered rules."""
     err_console.print(
-        "`imapledger mail classify` was removed. Use `imapledger rule evaluate`, `rule preview`, or `rule apply`.",
+        "`postlatch mail classify` was removed. Use `postlatch rule evaluate`, `rule preview`, or `rule apply`.",
         markup=False,
     )
     raise typer.Exit(2)
@@ -1999,7 +2053,7 @@ def _print_failure(exc: Exception, *, debug: bool, command: str | None = None) -
         err_console.print(str(exc), markup=False)
         if exc.operation == "imap_source_folder_missing":
             err_console.print(
-                "hint: verify the exact source folder name in the rules file; imapledger does not create source folders"
+                "hint: verify the exact source folder name in the rules file; postlatch does not create source folders"
             )
         elif exc.operation == "imap_select_folder":
             err_console.print(
@@ -2012,7 +2066,7 @@ def _print_failure(exc: Exception, *, debug: bool, command: str | None = None) -
                 "check server mailbox metadata access and permissions"
             )
         elif command not in {"doctor", "folders"}:
-            err_console.print("hint: run imapledger doctor --verbose")
+            err_console.print("hint: run postlatch doctor --verbose")
     elif isinstance(exc, MailboxError):
         err_console.print(f"{type(exc).__name__}: {exc}", markup=False)
     else:

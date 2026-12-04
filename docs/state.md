@@ -4,15 +4,15 @@ The unified rules workflow stores resumable run progress in a local SQLite datab
 
 ## Progress database
 
-The default database is `$XDG_STATE_HOME/imapledger/progress.sqlite3`, or `~/.local/state/imapledger/progress.sqlite3` when `XDG_STATE_HOME` is unset. Set `--progress-db PATH` on rule-run and progress commands to use another file.
+The default database is `$XDG_STATE_HOME/postlatch/progress.sqlite3`, or `~/.local/state/postlatch/progress.sqlite3` when `XDG_STATE_HOME` is unset. Set `--progress-db PATH` on rule-run and progress commands to use another file.
 
 ```bash
-imapledger progress list
-imapledger progress show INBOX
-imapledger progress errors INBOX
-imapledger rule apply INBOX --retry-errors
-imapledger rule preview INBOX --new-run
-imapledger progress reset INBOX
+postlatch progress list
+postlatch progress show INBOX
+postlatch progress errors INBOX
+postlatch rule apply INBOX --retry-errors
+postlatch rule preview INBOX --new-run
+postlatch progress reset INBOX
 ```
 
 Progress records identify the account with a hash and track source folder, UIDVALIDITY, fixed UID bounds, rules fingerprint, run mode, rule scope, sort direction, counters, and per-UID outcomes or safe error codes. They do not store the IMAP password or message bodies.
@@ -25,7 +25,7 @@ Recorded outcomes distinguish matches and no-matches from actions such as `kept`
 
 `progress reset FOLDER` deletes saved local runs for that source folder after confirmation. It does not connect to IMAP or change messages, flags, or keywords. The reset cannot be undone. Use `--progress-db PATH` to target a non-default database.
 
-There is no `state reset` command for classification keywords. If old `imapledger-v1-*` keywords remain in a mailbox, they are inert application data for the current rule runner. Configuration migration does not edit or delete them.
+There is no `state reset` command for classification keywords. If legacy classification keywords remain in a mailbox, they are inert application data for the current rule runner. Configuration migration does not edit or delete them.
 
 ## Failure and privacy behavior
 

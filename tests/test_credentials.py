@@ -2,10 +2,19 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import imapledger.credentials as credentials
 import pytest
-from imapledger.config import AuthSource, ImapAuthSettings, ImapSettings
-from imapledger.credentials import (
+from vaultconfig.secrets import (
+    DEFAULT_MIN_PASSPHRASE_LENGTH,
+    FileVault,
+    SecretBackendInfo,
+    VaultConflictError,
+    VaultError,
+    VaultPassphrasePolicyError,
+)
+
+import postlatch.credentials as credentials
+from postlatch.config import AuthSource, ImapAuthSettings, ImapSettings
+from postlatch.credentials import (
     CredentialBackendUnavailableError,
     CredentialContext,
     CredentialError,
@@ -22,14 +31,6 @@ from imapledger.credentials import (
     resolve_credential,
     store_imap_credential,
     vault_secret_name,
-)
-from vaultconfig.secrets import (
-    DEFAULT_MIN_PASSPHRASE_LENGTH,
-    FileVault,
-    SecretBackendInfo,
-    VaultConflictError,
-    VaultError,
-    VaultPassphrasePolicyError,
 )
 
 PASSPHRASE = "a sufficiently long test passphrase"
@@ -87,7 +88,7 @@ def test_keyring_resolver_uses_normalized_host_and_username(
     assert resolved.password == "keyring-password"
     assert resolved.source is AuthSource.KEYRING
     assert observed == [
-        ("service", "imapledger:mail.example.org:993"),
+        ("service", "postlatch:mail.example.org:993"),
         ("name", "alice@example.org"),
     ]
 
@@ -175,14 +176,14 @@ def test_missing_or_locked_vault_fails_without_falling_back_to_imap_prompt(
 
 def test_default_vault_path_uses_xdg_data_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
-    assert default_credential_vault_path() == tmp_path / "data" / "imapledger" / "credentials.enc"
+    assert default_credential_vault_path() == tmp_path / "data" / "postlatch" / "credentials.enc"
 
 
 def test_direct_connection_mode_uses_prompt_credential_source(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    from imapledger.cli import _resolve_folder_imap_settings
+    from postlatch.cli import _resolve_folder_imap_settings
 
     prompts: list[str] = []
     monkeypatch.setattr(
@@ -208,7 +209,7 @@ def test_account_identity_uses_normalized_host_port_and_username() -> None:
     same = CredentialContext("mail.example.org", 993, "alice@example.org")
     other_port = CredentialContext("mail.example.org", 143, "alice@example.org")
 
-    assert keyring_service(first) == "imapledger:mail.example.org:993"
+    assert keyring_service(first) == "postlatch:mail.example.org:993"
     assert keyring_service(first) == keyring_service(same)
     assert vault_secret_name(first) == vault_secret_name(same)
     assert vault_secret_name(first) != vault_secret_name(other_port)
@@ -325,15 +326,15 @@ def test_keyring_store_writes_only_the_selected_account(monkeypatch: pytest.Monk
         AuthSource.KEYRING,
     )
 
-    assert observed == [("imapledger:mail.example.org:993", "alice@example.org", "new-password")]
+    assert observed == [("postlatch:mail.example.org:993", "alice@example.org", "new-password")]
 
 
 def test_credential_ref_normalizes_host_without_lowercasing_username() -> None:
     ref = CredentialRef("Mail.Example.Org.", 993, "Alice@Example.org")
 
     assert ref.normalized_host == "mail.example.org"
-    assert keyring_service(ref) == "imapledger:mail.example.org:993"
-    assert vault_secret_name(ref) == 'imapledger:["mail.example.org",993,"Alice@Example.org"]'
+    assert keyring_service(ref) == "postlatch:mail.example.org:993"
+    assert vault_secret_name(ref) == 'postlatch:["mail.example.org",993,"Alice@Example.org"]'
 
 
 def test_vault_path_expands_home_at_use_time(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -401,7 +402,7 @@ def test_storage_auto_without_keyring_shows_explicit_choices(monkeypatch: pytest
     with pytest.raises(CredentialBackendUnavailableError) as error:
         credential_backend_for_storage("auto")
 
-    assert "pip install 'imapledger[keyring]'" in str(error.value)
+    assert "pip install 'postlatch[keyring]'" in str(error.value)
     assert "--storage vault" in str(error.value)
 
 
@@ -421,7 +422,7 @@ def test_explicit_keyring_reports_install_hint_and_vault_selection_does_not_prob
 
     monkeypatch.setattr(credentials, "KeyringVault", UnavailableKeyring)
 
-    with pytest.raises(CredentialBackendUnavailableError, match="imapledger\\[keyring\\]"):
+    with pytest.raises(CredentialBackendUnavailableError, match="postlatch\\[keyring\\]"):
         credential_backend_for_storage("keyring")
     backend = credential_backend_for_storage("vault", vault_path=tmp_path / "credentials.enc")
     assert isinstance(backend, credentials.FileVaultCredentialBackend)

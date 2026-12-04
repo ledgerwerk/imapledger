@@ -3,17 +3,18 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from imapledger.application import (
+
+from postlatch.application import (
     RuleApplyMessageOperation,
     RuleEvaluationOperation,
     RuleRunOperation,
     RuleRunRequest,
 )
-from imapledger.config import ConfigStoreSettings, ImapSettings, Settings
-from imapledger.mailbox import FolderInfo
-from imapledger.processing_engine import ProcessedMessage
-from imapledger.routing_models import RoutingRule, RuleSet, RuleType
-from imapledger.rules import RuleMatch
+from postlatch.config import ConfigStoreSettings, ImapSettings, Settings
+from postlatch.mailbox import FolderInfo
+from postlatch.processing_engine import ProcessedMessage
+from postlatch.routing_models import RoutingRule, RuleSet, RuleType
+from postlatch.rules import RuleMatch
 
 
 def _settings(*, config_store: str | None = None) -> Settings:
@@ -92,7 +93,7 @@ def test_rule_run_executes_each_folder_through_the_same_operation(monkeypatch, t
                 on_result(message, progress)
             return SimpleNamespace(run=progress, messages=(message,))
 
-    monkeypatch.setattr("imapledger.application.clean.ProcessingEngine", Engine)
+    monkeypatch.setattr("postlatch.application.clean.ProcessingEngine", Engine)
     operation = RuleRunOperation(
         _settings(),
         _rules(),
@@ -132,7 +133,7 @@ def test_rule_evaluation_operation_delegates_read_only_evaluation(monkeypatch) -
         def set_settings(self, _settings) -> None:
             pass
 
-    monkeypatch.setattr("imapledger.application.rule_run.RoutingAnalysisService", Analysis)
+    monkeypatch.setattr("postlatch.application.rule_run.RoutingAnalysisService", Analysis)
     operation = RuleEvaluationOperation(_settings(), _rules())
 
     assert operation.evaluate("INBOX", message, rule_scope="newsletter") is plan

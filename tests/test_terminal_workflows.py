@@ -3,11 +3,11 @@ from __future__ import annotations
 from dataclasses import replace
 from types import SimpleNamespace
 
-from imapledger.mail_service import MessageDetail
-from imapledger.mailbox import MailboxItem
-from imapledger.message import MailImage, MailMessage, RemoteImageRef
-from imapledger.routing_actions import RuleAction
-from imapledger.routing_models import (
+from postlatch.mail_service import MessageDetail
+from postlatch.mailbox import MailboxItem
+from postlatch.message import MailImage, MailMessage, RemoteImageRef
+from postlatch.routing_actions import RuleAction
+from postlatch.routing_models import (
     ClassificationMethod,
     EvaluationState,
     MatcherOrigin,
@@ -15,12 +15,12 @@ from imapledger.routing_models import (
     RuleEvaluation,
     RuleSet,
 )
-from imapledger.terminal.actions import action_for_key
-from imapledger.terminal.app import TerminalRuntime
-from imapledger.terminal.components.confirm import confirm_fragments
-from imapledger.terminal.components.detail_view import detail_rows
-from imapledger.terminal.effects import Effect, EffectEvent
-from imapledger.terminal.events import (
+from postlatch.terminal.actions import action_for_key
+from postlatch.terminal.app import TerminalRuntime
+from postlatch.terminal.components.confirm import confirm_fragments
+from postlatch.terminal.components.detail_view import detail_rows
+from postlatch.terminal.effects import Effect, EffectEvent
+from postlatch.terminal.events import (
     ApplyOutcome,
     ApplyRequest,
     EvaluationOutcome,
@@ -28,9 +28,9 @@ from imapledger.terminal.events import (
     ImageAnalysisOutcome,
     ImageAnalysisRequest,
 )
-from imapledger.terminal.reducer import reduce, reduce_event
-from imapledger.terminal.selectors import apply_unavailable_reason
-from imapledger.terminal.state import ConfirmOverlay, MailPanel, MessageRef, UiMode, WorkbenchState
+from postlatch.terminal.reducer import reduce, reduce_event
+from postlatch.terminal.selectors import apply_unavailable_reason
+from postlatch.terminal.state import ConfirmOverlay, MailPanel, MessageRef, UiMode, WorkbenchState
 
 
 def _image(index: int = 1) -> MailImage:

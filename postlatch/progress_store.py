@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Literal
 
 from .config import ImapSettings, Settings
+from .identity import APP_NAME
 from .routing_actions import RuleAction
 
 RunMode = Literal["full", "single-rule"]
@@ -88,7 +89,7 @@ class MessageResult:
 def default_progress_path() -> Path:
     state_home = os.environ.get("XDG_STATE_HOME")
     base = Path(state_home) if state_home else Path.home() / ".local" / "state"
-    return base / "imapledger" / "progress.sqlite3"
+    return base / APP_NAME / "progress.sqlite3"
 
 
 def account_identity_key(imap: ImapSettings | Settings) -> str:

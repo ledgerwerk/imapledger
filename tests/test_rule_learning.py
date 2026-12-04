@@ -3,12 +3,15 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from imapledger.config import ActionKind, MessageAction
-from imapledger.message import MailMessage
-from imapledger.routing_actions import RuleAction
-from imapledger.routing_models import LearningMode, LearningPolicy, MatcherOrigin, RoutingRule, RuleType
-from imapledger.rule_candidates import RuleCandidate, build_rule_candidates
-from imapledger.rule_learning import (
+from pyjev.decisions import BundleDecision, ChoiceDecision, NoulDecision
+from pyjev.results import BundleResult, ChoiceResult, NoulResult
+
+from postlatch.config import ActionKind, MessageAction
+from postlatch.message import MailMessage
+from postlatch.routing_actions import RuleAction
+from postlatch.routing_models import LearningMode, LearningPolicy, MatcherOrigin, RoutingRule, RuleType
+from postlatch.rule_candidates import RuleCandidate, build_rule_candidates
+from postlatch.rule_learning import (
     MIN_CANDIDATE_CONFIDENCE,
     MIN_GENERALIZATION_PROBABILITY,
     NONE_CANDIDATE_ID,
@@ -16,9 +19,7 @@ from imapledger.rule_learning import (
     learn_matcher_proposal,
     learn_rule_proposal,
 )
-from imapledger.rules import RuleError, RuleMatch
-from pyjev.decisions import BundleDecision, ChoiceDecision, NoulDecision
-from pyjev.results import BundleResult, ChoiceResult, NoulResult
+from postlatch.rules import RuleError, RuleMatch
 
 
 class FakeJev:
@@ -388,7 +389,7 @@ def test_existing_rule_learning_requires_semantic_fit_and_uses_only_supplied_mat
         factory_calls += 1
         return jev
 
-    monkeypatch.setattr("imapledger.rule_learning.new_decision_engine", engine_factory)
+    monkeypatch.setattr("postlatch.rule_learning.new_decision_engine", engine_factory)
 
     proposal = learn_existing_rule_proposal(
         message=message,
@@ -596,7 +597,7 @@ def test_matcher_learning_none_candidate_and_empty_candidates_do_not_mutate() ->
 
 
 def test_recipe_rule_learning_context_uses_recipe_metadata() -> None:
-    from imapledger.rule_recipes.catalog import get_runtime_recipe
+    from postlatch.rule_recipes.catalog import get_runtime_recipe
 
     target = RoutingRule(
         "spam",

@@ -3,10 +3,10 @@
 Start the prompt_toolkit interface with:
 
 ```bash
-imapledger ui
+postlatch ui
 ```
 
-imapledger has one interactive frontend: the keyboard-first `prompt_toolkit` workbench launched by `imapledger ui`. The interface shares application services and does not require a mouse.
+postlatch has one interactive frontend: the keyboard-first `prompt_toolkit` workbench launched by `postlatch ui`. The interface shares application services and does not require a mouse.
 
 ## Workspaces and navigation
 

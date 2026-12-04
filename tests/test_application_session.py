@@ -2,9 +2,10 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from imapledger.application.session import AppSession, SessionState
-from imapledger.config import AuthSource, ImapAuthSettings, ImapSettings, Settings, write_settings
-from imapledger.credentials import CredentialStatus
+
+from postlatch.application.session import AppSession, SessionState
+from postlatch.config import AuthSource, ImapAuthSettings, ImapSettings, Settings, write_settings
+from postlatch.credentials import CredentialStatus
 
 
 @pytest.mark.parametrize(
@@ -43,8 +44,8 @@ def test_snapshot_has_account_identity_and_never_exposes_password(tmp_path: Path
 
 
 def test_terminal_adopts_new_session_snapshot(tmp_path: Path) -> None:
-    from imapledger.terminal.reducer import _adopt_session_snapshot
-    from imapledger.terminal.state import WorkbenchState
+    from postlatch.terminal.reducer import _adopt_session_snapshot
+    from postlatch.terminal.state import WorkbenchState
 
     path = tmp_path / "config.toml"
     write_settings(Settings(imap=ImapSettings(host="new.example.org", username="new-user")), path)

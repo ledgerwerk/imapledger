@@ -4,15 +4,15 @@ from importlib import metadata
 
 sys.path.insert(0, os.path.abspath(".."))
 
-project = "imapledger"
-copyright = "2026, Imapledger Contributors"
-author = "Imapledger Contributors"
+project = "Postlatch"
+copyright = "2026, Postlatch Contributors"
+author = "Postlatch Contributors"
 
 try:
-    release = metadata.version("imapledger")
+    release = metadata.version("postlatch")
 except metadata.PackageNotFoundError:
     try:
-        from imapledger._version import __version__ as release
+        from postlatch._version import __version__ as release
     except ImportError:
         release = "0.1.0"
 

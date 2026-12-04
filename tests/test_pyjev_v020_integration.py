@@ -2,16 +2,17 @@ from __future__ import annotations
 
 from typing import Any
 
-from imapledger.message import MailMessage
-from imapledger.routing_evaluator import RoutingEvaluator
-from imapledger.routing_models import RoutingRule, RuleSet, RuleType
 from pyjev import DecisionEngine
 from pyjev.providers import ProviderCapabilities, ProviderRequest, ProviderResponse
 from pyjev.results import NoulResult
 
+from postlatch.message import MailMessage
+from postlatch.routing_evaluator import RoutingEvaluator
+from postlatch.routing_models import RoutingRule, RuleSet, RuleType
+
 
 class FakeProvider:
-    name = "imapledger-test"
+    name = "postlatch-test"
     capabilities = ProviderCapabilities(
         primitives=frozenset({"noul", "choice", "score"}),
         structured_entries=True,

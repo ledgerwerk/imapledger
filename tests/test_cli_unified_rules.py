@@ -4,14 +4,17 @@ from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 
-from imapledger import cli
-from imapledger.application.rules import RuleLearningPreview
-from imapledger.config import ImapSettings, Settings, load_settings, write_settings
-from imapledger.mailbox import MailboxItem
-from imapledger.message import MailMessage
-from imapledger.routing_actions import RuleAction
-from imapledger.routing_config import load_routing_rules, routing_rules_path_for_config, write_routing_rules
-from imapledger.routing_models import (
+from rich.console import Console
+from typer.testing import CliRunner
+
+from postlatch import cli
+from postlatch.application.rules import RuleLearningPreview
+from postlatch.config import ImapSettings, Settings, load_settings, write_settings
+from postlatch.mailbox import MailboxItem
+from postlatch.message import MailMessage
+from postlatch.routing_actions import RuleAction
+from postlatch.routing_config import load_routing_rules, routing_rules_path_for_config, write_routing_rules
+from postlatch.routing_models import (
     ClassificationMethod,
     EvaluationState,
     LearningMode,
@@ -23,10 +26,8 @@ from imapledger.routing_models import (
     RuleSet,
     RuleType,
 )
-from imapledger.rule_candidates import build_rule_candidates
-from imapledger.rules import RuleMatch
-from rich.console import Console
-from typer.testing import CliRunner
+from postlatch.rule_candidates import build_rule_candidates
+from postlatch.rules import RuleMatch
 
 
 def _write_config(path: Path) -> None:
@@ -146,7 +147,7 @@ def test_legacy_spam_config_error_points_to_explicit_migration(tmp_path: Path) -
 
     assert result.exit_code == 2
     assert "[spam] configuration was removed" in result.output
-    assert "imapledger rule migrate --preview" in result.output
+    assert "postlatch rule migrate --preview" in result.output
 
 
 def test_removed_category_classifier_returns_rule_guidance() -> None:

@@ -2,10 +2,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import imapledger.credential_service as credential_service
 import pytest
-from imapledger.config import AuthSource, ConfigError, ImapAuthSettings, ImapSettings, Settings
-from imapledger.credentials import (
+
+import postlatch.credential_service as credential_service
+from postlatch.config import AuthSource, ConfigError, ImapAuthSettings, ImapSettings, Settings
+from postlatch.credentials import (
     CredentialAlreadyExistsError,
     CredentialError,
     CredentialRef,

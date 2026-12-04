@@ -1,6 +1,6 @@
 import asyncio
 
-from imapledger.terminal.effects import Effect, EffectRunner
+from postlatch.terminal.effects import Effect, EffectRunner
 
 
 def test_mailbox_mutations_and_session_operations_are_serialized() -> None:
@@ -35,6 +35,6 @@ def test_mailbox_mutations_and_session_operations_are_serialized() -> None:
 
 
 def test_config_push_and_pull_share_a_lane() -> None:
-    from imapledger.terminal.effects import _lane
+    from postlatch.terminal.effects import _lane
 
     assert _lane("config.ledger.push") == _lane("config.ledger.pull.apply") == _lane("system.reload")

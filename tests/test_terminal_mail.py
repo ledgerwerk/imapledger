@@ -1,13 +1,13 @@
 from dataclasses import replace
 
-from imapledger.application.folders import FolderCreateRequest, FolderDeleteRequest, FolderRenameRequest
-from imapledger.mail_service import MessageDetail
-from imapledger.mailbox import FolderInfo, MailboxItem
-from imapledger.message import MailMessage, MailSummary
-from imapledger.terminal.effects import EffectEvent
-from imapledger.terminal.reducer import reduce, reduce_event
-from imapledger.terminal.selectors import visible_messages
-from imapledger.terminal.state import MailPanel, MessageRef, MessageSection, PageState, RequestToken, WorkbenchState
+from postlatch.application.folders import FolderCreateRequest, FolderDeleteRequest, FolderRenameRequest
+from postlatch.mail_service import MessageDetail
+from postlatch.mailbox import FolderInfo, MailboxItem
+from postlatch.message import MailMessage, MailSummary
+from postlatch.terminal.effects import EffectEvent
+from postlatch.terminal.reducer import reduce, reduce_event
+from postlatch.terminal.selectors import visible_messages
+from postlatch.terminal.state import MailPanel, MessageRef, MessageSection, PageState, RequestToken, WorkbenchState
 
 
 def _summary(uid: int) -> MailSummary:
@@ -71,7 +71,7 @@ def test_server_search_uses_paged_summary_effect_and_preserves_search_for_next_p
 
 
 def test_pending_folder_mutation_blocks_conflicts_and_surfaces_stale_read_generation() -> None:
-    from imapledger.application.folders import FolderCreateRequest
+    from postlatch.application.folders import FolderCreateRequest
 
     state = WorkbenchState(connection_status="CONNECTED", folder_mutation_running=True, folder_generation=2)
     blocked = reduce(state, "mail.folder.create")
@@ -84,7 +84,7 @@ def test_pending_folder_mutation_blocks_conflicts_and_surfaces_stale_read_genera
 
 
 def test_pending_mutation_disables_folder_shortcut_and_session_change() -> None:
-    from imapledger.terminal.actions import resolve_key
+    from postlatch.terminal.actions import resolve_key
 
     state = WorkbenchState(connection_status="CONNECTED", folder_mutation_running=True)
     resolution = resolve_key("n", state)
@@ -180,7 +180,7 @@ def test_local_filter_changes_visible_selection_without_network_effects() -> Non
 
 
 def test_detail_sections_expand_progressively_without_side_effects() -> None:
-    from imapledger.terminal.components.detail_view import detail_rows
+    from postlatch.terminal.components.detail_view import detail_rows
 
     message = MailMessage(uid=17, subject="subject", sender="sender", recipients=(), date="date", body="line 1\nline 2")
     detail = MessageDetail("INBOX", 42, MailboxItem(17, message))

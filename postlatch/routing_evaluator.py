@@ -175,7 +175,7 @@ class RoutingEvaluator:
             )
             try:
                 result = self._decision_engine().evaluate(
-                    BundleDecision(name="imapledger-routing", questions=questions),
+                    BundleDecision(name="postlatch-routing", questions=questions),
                     state=build_jev_state(evidence, message),
                 )
                 probabilities, model, request_id = _read_bundle_result(result, set(questions))

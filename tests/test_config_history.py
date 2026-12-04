@@ -4,13 +4,14 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from imapledger.config_errors import (
+
+from postlatch.config_errors import (
     ConfigHistoryConflictError,
     ConfigHistoryError,
     ConfigVersionNotFoundError,
 )
-from imapledger.config_history import build_history, group_histories
-from imapledger.config_snapshot import ConfigSnapshotMeta, create_snapshot
+from postlatch.config_history import build_history, group_histories
+from postlatch.config_snapshot import ConfigSnapshotMeta, create_snapshot
 
 START = datetime(2026, 11, 21, 16, 0, tzinfo=timezone.utc)
 

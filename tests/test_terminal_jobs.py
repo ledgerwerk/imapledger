@@ -5,10 +5,10 @@ import threading
 from dataclasses import replace
 from types import SimpleNamespace
 
-from imapledger.mailbox import FolderInfo
-from imapledger.processing_engine import ProcessedMessage
-from imapledger.routing_actions import RuleAction
-from imapledger.routing_models import (
+from postlatch.mailbox import FolderInfo
+from postlatch.processing_engine import ProcessedMessage
+from postlatch.routing_actions import RuleAction
+from postlatch.routing_models import (
     ClassificationMethod,
     MatcherOrigin,
     RoutingPlan,
@@ -18,11 +18,11 @@ from imapledger.routing_models import (
     RuleSet,
     RuleType,
 )
-from imapledger.terminal.actions import action_for_key, resolve_key
-from imapledger.terminal.app import _JobResultBridge
-from imapledger.terminal.components.jobs_view import jobs_rows
-from imapledger.terminal.effects import Effect, EffectEvent
-from imapledger.terminal.events import (
+from postlatch.terminal.actions import action_for_key, resolve_key
+from postlatch.terminal.app import _JobResultBridge
+from postlatch.terminal.components.jobs_view import jobs_rows
+from postlatch.terminal.effects import Effect, EffectEvent
+from postlatch.terminal.events import (
     JobProgressBatch,
     ProgressErrorsOutcome,
     ProgressInspectOutcome,
@@ -30,7 +30,7 @@ from imapledger.terminal.events import (
     RuleRunEffectRequest,
     RuleRunPreflightOutcome,
 )
-from imapledger.terminal.jobs import (
+from postlatch.terminal.jobs import (
     JOB_STREAM_BATCH_ROWS,
     JOB_STREAM_QUEUE_SIZE,
     LIVE_RESULT_RETENTION,
@@ -39,8 +39,8 @@ from imapledger.terminal.jobs import (
     JobState,
     result_row,
 )
-from imapledger.terminal.reducer import reduce, reduce_event
-from imapledger.terminal.state import (
+from postlatch.terminal.reducer import reduce, reduce_event
+from postlatch.terminal.state import (
     ConfirmOverlay,
     RequestToken,
     UiMode,
@@ -340,8 +340,8 @@ def test_stop_requests_are_cooperative_and_persist_in_job_state() -> None:
 def test_active_rule_job_blocks_active_config_pull_confirmation() -> None:
     from pathlib import Path
 
-    from imapledger.terminal.config_ledger import ConfigPullToken
-    from imapledger.terminal.state import ConfirmOverlay
+    from postlatch.terminal.config_ledger import ConfigPullToken
+    from postlatch.terminal.state import ConfirmOverlay
 
     job = JobState("job-id", SimpleNamespace(folders=("INBOX",), apply=True), status="stop-requested")
     token = ConfigPullToken("imapledger", "v1", Path("/tmp/config.toml"), "hash", True, "old", False)
@@ -606,7 +606,7 @@ def test_job_result_bridge_publishes_first_row_before_finish_and_preserves_threa
         request = SimpleNamespace(job_id="job-id", rules=None)
         bridge = _JobResultBridge(runtime, effect, request)
         monkeypatch.setattr(
-            "imapledger.terminal.app.result_row",
+            "postlatch.terminal.app.result_row",
             lambda folder, message, _rules: (folder, message),
         )
 

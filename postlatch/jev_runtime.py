@@ -26,7 +26,7 @@ class DecisionEvaluator(Protocol):
 
 
 def new_decision_engine(*, images: bool = False) -> DecisionEngine:
-    """Create imapledger's PyJEV v0.2 execution engine.
+    """Create postlatch's PyJEV v0.2 execution engine.
 
     Provider selection is intentionally fixed to TypeSafe in this migration.
     """

@@ -5,13 +5,13 @@ from pathlib import Path
 from threading import RLock
 from types import SimpleNamespace
 
-from imapledger.application.doctor import DoctorRequest
-from imapledger.application.session import SessionState
-from imapledger.config import ImapSettings, Settings
-from imapledger.config_ledger import ConfigPullPreview, ConfigPullResult
-from imapledger.mailbox import FolderInfo
-from imapledger.terminal.app import TerminalRuntime
-from imapledger.terminal.config_ledger import (
+from postlatch.application.doctor import DoctorRequest
+from postlatch.application.session import SessionState
+from postlatch.config import ImapSettings, Settings
+from postlatch.config_ledger import ConfigPullPreview, ConfigPullResult
+from postlatch.mailbox import FolderInfo
+from postlatch.terminal.app import TerminalRuntime
+from postlatch.terminal.config_ledger import (
     ConfigLedgerMutationOutcome,
     ConfigPullApplyRequest,
     ConfigPullToken,
@@ -20,20 +20,20 @@ from imapledger.terminal.config_ledger import (
     redact_config_diff,
     redact_config_text,
 )
-from imapledger.terminal.effects import Effect
-from imapledger.terminal.reducer import reduce
-from imapledger.terminal.state import (
+from postlatch.terminal.effects import Effect
+from postlatch.terminal.reducer import reduce
+from postlatch.terminal.state import (
     ConfirmOverlay,
     EditorOverlay,
     UiMode,
     Workspace,
     initial_state,
 )
-from imapledger.terminal.system import ConnectRequest, CredentialSetRequest, SystemInfo
+from postlatch.terminal.system import ConnectRequest, CredentialSetRequest, SystemInfo
 
 
 def test_config_pull_requires_matching_preview_and_increments_active_session_generation(tmp_path: Path) -> None:
-    target = tmp_path / "imapledger.toml"
+    target = tmp_path / "postlatch.toml"
     token = ConfigPullToken("imapledger", "v1", target, "content", True, "target", False)
     info = SystemInfo(str(target), "CONNECTED")
     overlay = ConfirmOverlay("Pull", ("Overwrite?",), "config.pull.apply", token, destructive=True)
@@ -59,14 +59,14 @@ def test_config_pull_requires_matching_preview_and_increments_active_session_gen
 
 
 def test_system_reload_event_adopts_session_snapshot(tmp_path: Path) -> None:
-    from imapledger.application.session import AppSession
-    from imapledger.config import write_settings
-    from imapledger.terminal.effects import EffectEvent
-    from imapledger.terminal.reducer import reduce_event
-    from imapledger.terminal.state import RequestToken
-    from imapledger.terminal.system import SystemOutcome, system_info
+    from postlatch.application.session import AppSession
+    from postlatch.config import write_settings
+    from postlatch.terminal.effects import EffectEvent
+    from postlatch.terminal.reducer import reduce_event
+    from postlatch.terminal.state import RequestToken
+    from postlatch.terminal.system import SystemOutcome, system_info
 
-    path = tmp_path / "imapledger.toml"
+    path = tmp_path / "postlatch.toml"
     write_settings(Settings(imap=ImapSettings(host="new.example", username="reader")), path)
     session = AppSession(path)
     session.load_local()
@@ -80,7 +80,7 @@ def test_system_reload_event_adopts_session_snapshot(tmp_path: Path) -> None:
 
 
 def test_system_setup_is_reviewed_before_write(tmp_path: Path) -> None:
-    config_path = tmp_path / "imapledger.toml"
+    config_path = tmp_path / "postlatch.toml"
     state = replace(
         initial_state(),
         workspace=Workspace.SYSTEM,
@@ -113,7 +113,7 @@ def test_doctor_only_targets_selectable_source_folders() -> None:
             FolderInfo("INBOX", "/", frozenset(), 4, 1),
             FolderInfo("Config Ledger", "/", frozenset(), 2, 0),
         ),
-        system_info=SystemInfo("imapledger.toml", "CONNECTED"),
+        system_info=SystemInfo("postlatch.toml", "CONNECTED"),
     )
 
     transition = reduce(state, "system.doctor")
@@ -128,7 +128,7 @@ def test_credential_editor_starts_with_storage_menu_and_labeled_password() -> No
         initial_state(),
         workspace=Workspace.SYSTEM,
         system_info=SystemInfo(
-            "imapledger.toml",
+            "postlatch.toml",
             "DISCONNECTED",
             host="imap.example",
             port=993,
@@ -148,8 +148,8 @@ def test_credential_editor_starts_with_storage_menu_and_labeled_password() -> No
 
 
 def test_system_credential_effect_clears_secret_after_secure_store_call(monkeypatch, tmp_path: Path) -> None:
-    import imapledger.credential_service as credential_service
-    import imapledger.credentials as credentials
+    import postlatch.credential_service as credential_service
+    import postlatch.credentials as credentials
 
     recorded: dict[str, object] = {}
 
@@ -161,7 +161,7 @@ def test_system_credential_effect_clears_secret_after_secure_store_call(monkeypa
     settings = Settings(imap=ImapSettings(host="imap.example", username="reader"))
     session = SimpleNamespace(
         settings=settings,
-        config_path=tmp_path / "imapledger.toml",
+        config_path=tmp_path / "postlatch.toml",
         status=SessionState.DISCONNECTED,
         routing_rules=None,
         snapshot=lambda: None,
@@ -184,9 +184,10 @@ def test_system_credential_effect_clears_secret_after_secure_store_call(monkeypa
 
 
 def test_credential_wizard_keeps_secret_values_out_of_workbench_state(tmp_path: Path) -> None:
-    from imapledger.application.session import AppSession
-    from imapledger.terminal.state import EditorOverlay
     from prompt_toolkit.output import DummyOutput
+
+    from postlatch.application.session import AppSession
+    from postlatch.terminal.state import EditorOverlay
 
     session = AppSession(tmp_path / "missing.toml")
     session.load_local()
@@ -195,7 +196,7 @@ def test_credential_wizard_keeps_secret_values_out_of_workbench_state(tmp_path: 
         runtime.state,
         workspace=Workspace.SYSTEM,
         system_info=SystemInfo(
-            "imapledger.toml",
+            "postlatch.toml",
             "DISCONNECTED",
             host="imap.example",
             auth_source="vault",
@@ -225,9 +226,10 @@ def test_credential_wizard_keeps_secret_values_out_of_workbench_state(tmp_path: 
 
 
 def test_vault_passphrase_wizard_uses_labeled_secret_fields(tmp_path: Path) -> None:
-    from imapledger.application.session import AppSession
-    from imapledger.terminal.state import EditorOverlay
     from prompt_toolkit.output import DummyOutput
+
+    from postlatch.application.session import AppSession
+    from postlatch.terminal.state import EditorOverlay
 
     session = AppSession(tmp_path / "missing.toml")
     session.load_local()
@@ -236,7 +238,7 @@ def test_vault_passphrase_wizard_uses_labeled_secret_fields(tmp_path: Path) -> N
         runtime.state,
         workspace=Workspace.SYSTEM,
         system_info=SystemInfo(
-            "imapledger.toml",
+            "postlatch.toml",
             "DISCONNECTED",
             host="imap.example",
             auth_source="vault",
@@ -272,7 +274,7 @@ def test_system_connect_effect_clears_prompt_secret(tmp_path: Path) -> None:
     seen: list[str] = []
     session = SimpleNamespace(
         settings=None,
-        config_path=tmp_path / "imapledger.toml",
+        config_path=tmp_path / "postlatch.toml",
         status=SessionState.DISCONNECTED,
         error_type=None,
         routing_rules=None,

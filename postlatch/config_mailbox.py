@@ -16,7 +16,9 @@ from .config_snapshot import (
     parse_snapshot_message,
     parse_snapshot_metadata,
     serialize_snapshot,
+    snapshot_header,
 )
+from .identity import CONFIG_SNAPSHOT_HEADER_PREFIX, LEGACY_CONFIG_SNAPSHOT_HEADER_PREFIX
 
 
 class _ConfigStoreClient(Protocol):
@@ -65,6 +67,9 @@ class ConfigStoreMailbox:
     """IMAP transport permanently scoped to one configured config-store folder."""
 
     _METADATA_FIELDS = (
+        "X-Postlatch-Kind X-Postlatch-Schema X-Postlatch-Tool X-Postlatch-Version "
+        "X-Postlatch-Parents X-Postlatch-Content-SHA256 X-Postlatch-Size "
+        "X-Postlatch-Default-Path X-Postlatch-Filename "
         "X-Imapledger-Kind X-Imapledger-Schema X-Imapledger-Tool X-Imapledger-Version "
         "X-Imapledger-Parents X-Imapledger-Content-SHA256 X-Imapledger-Size "
         "X-Imapledger-Default-Path X-Imapledger-Filename Date Message-ID"
@@ -165,12 +170,14 @@ class ConfigStoreMailbox:
 
     def scan_snapshot_metadata(self, tool: str | None = None) -> ConfigSnapshotMetadataScan:
         client = self._require_client()
-        criteria: list[str] = ["HEADER", "X-Imapledger-Kind", "config-snapshot"]
         normalized_tool = normalize_tool_name(tool) if tool is not None else None
-        if normalized_tool is not None:
-            criteria.extend(("HEADER", "X-Imapledger-Tool", normalized_tool))
+        prefixes = (CONFIG_SNAPSHOT_HEADER_PREFIX, LEGACY_CONFIG_SNAPSHOT_HEADER_PREFIX)
         try:
-            uids = tuple(sorted(int(uid) for uid in client.search(criteria)))
+            uids = set()
+            for prefix in prefixes:
+                criteria = ["HEADER", f"{prefix}-Kind", "config-snapshot"]
+                uids.update(int(uid) for uid in client.search(criteria))
+            uids = tuple(sorted(uids))
         except Exception as exc:
             raise self._operation_error("imap_search", "config snapshot search failed", exc) from exc
         if not uids:
@@ -189,7 +196,7 @@ class ConfigStoreMailbox:
                 meta = parse_snapshot_metadata(raw_headers, uid=uid, uidvalidity=self._require_uidvalidity())
             except ConfigLedgerError as exc:
                 issue_tool = _header_tool(raw_headers) if raw_headers is not None else None
-                if normalized_tool is None or issue_tool == normalized_tool:
+                if normalized_tool is None or issue_tool is None or issue_tool == normalized_tool:
                     issues.append(ConfigSnapshotMetadataIssue(uid=uid, tool=issue_tool, reason=str(exc)))
                 continue
             if meta.tool == normalized_tool or normalized_tool is None:
@@ -270,11 +277,9 @@ def _uidvalidity(selected: Mapping[bytes, Any]) -> int:
 
 def _header_tool(raw_headers: bytes) -> str | None:
     headers = BytesHeaderParser(policy=default).parsebytes(raw_headers)
-    value = headers.get("X-Imapledger-Tool")
-    if value is None:
-        return None
     try:
-        return normalize_tool_name(str(value))
+        value = snapshot_header(headers, "Tool")
+        return normalize_tool_name(value) if value is not None else None
     except ConfigLedgerError:
         return None
 

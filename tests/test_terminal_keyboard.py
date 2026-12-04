@@ -2,18 +2,19 @@ import asyncio
 from dataclasses import replace
 from pathlib import Path
 
-from imapledger.application.session import AppSession, SessionState
-from imapledger.config import AuthSource, ImapAuthSettings, ImapSettings, Settings, write_settings
-from imapledger.credentials import ResolvedCredential
-from imapledger.mailbox import FolderInfo
-from imapledger.terminal.actions import action_for_key, resolve_key
-from imapledger.terminal.app import TerminalRuntime
-from imapledger.terminal.reducer import reduce
-from imapledger.terminal.state import EditorOverlay, MailPanel, PageState, UiMode, WorkbenchState, Workspace
-from imapledger.terminal.system import ConnectRequest
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.layout import HSplit, VSplit
 from prompt_toolkit.output import DummyOutput
+
+from postlatch.application.session import AppSession, SessionState
+from postlatch.config import AuthSource, ImapAuthSettings, ImapSettings, Settings, write_settings
+from postlatch.credentials import ResolvedCredential
+from postlatch.mailbox import FolderInfo
+from postlatch.terminal.actions import action_for_key, resolve_key
+from postlatch.terminal.app import TerminalRuntime
+from postlatch.terminal.reducer import reduce
+from postlatch.terminal.state import EditorOverlay, MailPanel, PageState, UiMode, WorkbenchState, Workspace
+from postlatch.terminal.system import ConnectRequest
 
 
 def _run_keys(session: AppSession, keys: str) -> TerminalRuntime:
@@ -25,7 +26,7 @@ def _run_keys(session: AppSession, keys: str) -> TerminalRuntime:
 
 
 def test_s_from_mail_opens_labeled_prompt_connect_and_clears_buffer(tmp_path: Path) -> None:
-    config = tmp_path / "imapledger.toml"
+    config = tmp_path / "postlatch.toml"
     settings = Settings(
         imap=ImapSettings(
             host="imap.example.org",
@@ -108,7 +109,7 @@ def test_named_workspace_sequences_and_gg_navigation(tmp_path: Path) -> None:
 
 
 def test_pending_key_sequence_feedback_and_escape_cancellation(tmp_path: Path) -> None:
-    from imapledger.terminal.components.status import status_line
+    from postlatch.terminal.components.status import status_line
 
     async def scenario() -> TerminalRuntime:
         session = AppSession(tmp_path / "sequence-cancel-config.toml")
@@ -212,8 +213,8 @@ def test_q_is_editable_in_palette_and_escape_cancels(tmp_path: Path) -> None:
 
 
 def test_palette_accepts_j_and_k_as_text(tmp_path: Path) -> None:
-    from imapledger.terminal.actions import action_for_key
-    from imapledger.terminal.state import WorkbenchState
+    from postlatch.terminal.actions import action_for_key
+    from postlatch.terminal.state import WorkbenchState
 
     assert action_for_key("j", WorkbenchState(mode=UiMode.SEARCH)) is None
     assert action_for_key("k", WorkbenchState(mode=UiMode.SEARCH)) is None
@@ -268,7 +269,7 @@ def test_disabled_jobs_stop_does_not_fall_through_to_connect(tmp_path: Path) -> 
 
 
 def test_cancelling_connect_clears_secret_buffer(tmp_path: Path) -> None:
-    config = tmp_path / "imapledger.toml"
+    config = tmp_path / "postlatch.toml"
     settings = Settings(
         imap=ImapSettings(
             host="imap.example.org",
@@ -390,7 +391,7 @@ def test_editor_container_constrains_prompt_and_places_multiline_buffer_below_ti
 
 
 def test_connected_terminal_startup_dispatches_mail_refresh(tmp_path: Path) -> None:
-    config = tmp_path / "imapledger.toml"
+    config = tmp_path / "postlatch.toml"
     settings = Settings(
         imap=ImapSettings(
             host="imap.example.org",

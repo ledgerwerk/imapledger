@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from imapledger import cli
 from typer.testing import CliRunner
+
+from postlatch import cli
 
 
 def test_removed_mail_classifier_points_to_unified_rules() -> None:

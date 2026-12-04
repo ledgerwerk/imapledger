@@ -3,13 +3,13 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
-from imapledger.application.rules import LearningHistoryOperation, MatcherManagementOperation
-from imapledger.learning_store import LearningStore
-from imapledger.routing_actions import RuleAction
-from imapledger.routing_config import write_routing_rules
-from imapledger.routing_models import MatcherOrigin, RoutingRule, RuleMatcher, RuleSet, RuleType
-from imapledger.routing_rule_service import RoutingRuleService
-from imapledger.rules import RuleMatch
+from postlatch.application.rules import LearningHistoryOperation, MatcherManagementOperation
+from postlatch.learning_store import LearningStore
+from postlatch.routing_actions import RuleAction
+from postlatch.routing_config import write_routing_rules
+from postlatch.routing_models import MatcherOrigin, RoutingRule, RuleMatcher, RuleSet, RuleType
+from postlatch.routing_rule_service import RoutingRuleService
+from postlatch.rules import RuleMatch
 
 
 def test_matcher_management_lists_mutates_revalidates_and_suppresses(tmp_path: Path) -> None:

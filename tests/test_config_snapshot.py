@@ -6,8 +6,9 @@ from email.policy import default
 from pathlib import Path
 
 import pytest
-from imapledger.config_errors import ConfigSnapshotError, ConfigSnapshotIntegrityError
-from imapledger.config_snapshot import (
+
+from postlatch.config_errors import ConfigSnapshotError, ConfigSnapshotIntegrityError
+from postlatch.config_snapshot import (
     ConfigSnapshot,
     build_version_id,
     create_snapshot,
@@ -102,6 +103,39 @@ def test_metadata_fetch_does_not_need_to_decode_the_attachment() -> None:
     assert meta.uidvalidity == 33
 
 
+def test_legacy_and_postlatch_snapshot_headers_are_both_readable() -> None:
+    snapshot = _snapshot()
+    raw = serialize_snapshot(snapshot, username="user@example.org")
+    legacy = raw.replace(b"X-Postlatch-", b"X-Imapledger-")
+
+    assert parse_snapshot_metadata(legacy).version_id == snapshot.meta.version_id
+    assert parse_snapshot_metadata(raw).version_id == snapshot.meta.version_id
+
+
+def test_matching_dual_headers_are_accepted_and_conflicts_are_rejected() -> None:
+    raw = serialize_snapshot(_snapshot(), username="user@example.org")
+    equal = raw.replace(
+        b"X-Postlatch-Kind: config-snapshot",
+        b"X-Postlatch-Kind: config-snapshot\r\nX-Imapledger-Kind: config-snapshot",
+    )
+    parse_snapshot_metadata(equal)
+
+    conflicting = raw.replace(
+        b"X-Postlatch-Kind: config-snapshot",
+        b"X-Postlatch-Kind: config-snapshot\r\nX-Imapledger-Kind: other",
+    )
+    with pytest.raises(ConfigSnapshotIntegrityError, match="conflicting Postlatch and legacy"):
+        parse_snapshot_metadata(conflicting)
+
+
+def test_new_snapshot_writer_emits_only_postlatch_headers() -> None:
+    message = BytesParser(policy=default).parsebytes(serialize_snapshot(_snapshot(), username="user@example.org"))
+    assert message.get("X-Postlatch-Kind") == "config-snapshot"
+    assert message.get("X-Imapledger-Kind") is None
+    assert "Postlatch" in message["From"]
+    assert "[Postlatch config]" in message["Subject"]
+
+
 def test_mime_contains_readable_mirror_and_authoritative_attachment() -> None:
     snapshot = _snapshot()
     message = BytesParser(policy=default).parsebytes(serialize_snapshot(snapshot, username="user@example.org"))
@@ -146,7 +180,7 @@ def test_hash_mismatch_is_rejected() -> None:
 
 def test_size_mismatch_and_configured_limit_are_rejected() -> None:
     message = BytesParser(policy=default).parsebytes(serialize_snapshot(_snapshot(), username="user@example.org"))
-    message.replace_header("X-Imapledger-Size", str(len(_snapshot().content) + 1))
+    message.replace_header("X-Postlatch-Size", str(len(_snapshot().content) + 1))
     with pytest.raises(ConfigSnapshotIntegrityError, match="size"):
         parse_snapshot_message(message.as_bytes())
 
@@ -161,13 +195,13 @@ def test_size_mismatch_and_configured_limit_are_rejected() -> None:
 
 def test_unsupported_schema_and_malformed_headers_fail() -> None:
     message = BytesParser(policy=default).parsebytes(serialize_snapshot(_snapshot(), username="user@example.org"))
-    message.replace_header("X-Imapledger-Schema", "2")
+    message.replace_header("X-Postlatch-Schema", "2")
     with pytest.raises(ConfigSnapshotIntegrityError, match="unsupported"):
         parse_snapshot_metadata(message)
 
     malformed = BytesParser(policy=default).parsebytes(serialize_snapshot(_snapshot(), username="user@example.org"))
-    del malformed["X-Imapledger-Filename"]
-    with pytest.raises(ConfigSnapshotIntegrityError, match="exactly one X-Imapledger-Filename"):
+    del malformed["X-Postlatch-Filename"]
+    with pytest.raises(ConfigSnapshotIntegrityError, match="exactly one X-Postlatch-Filename"):
         parse_snapshot_metadata(malformed)
 
 

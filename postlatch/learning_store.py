@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
+from .identity import APP_NAME
+
 LearningDecision = Literal["accepted", "rejected", "review", "suppressed"]
 
 
@@ -34,7 +36,7 @@ class LearningRecord:
 def default_learning_path() -> Path:
     state_home = os.environ.get("XDG_STATE_HOME")
     base = Path(state_home) if state_home else Path.home() / ".local" / "state"
-    return base / "imapledger" / "learning.sqlite3"
+    return base / APP_NAME / "learning.sqlite3"
 
 
 class LearningStore:

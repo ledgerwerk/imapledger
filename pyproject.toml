@@ -3,14 +3,14 @@ requires = ["setuptools>=75", "setuptools-scm>=8"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "imapledger"
+name = "postlatch"
 dynamic = ["version"]
-description = "Security-scoped IMAP automation with semantic decisions via pyjev"
+description = "Security-scoped terminal mail triage and routing with semantic decisions via PyJEV"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 authors = [{ name = "Holger Nahrstaedt" }]
-keywords = ["imap", "email", "automation", "pyjev", "spam"]
+keywords = ["email", "imap", "terminal", "tui", "triage", "automation", "pyjev"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Environment :: Console",
@@ -44,24 +44,25 @@ dev = [
 keyring = ["vaultconfig[keyring]>=0.3.2,<0.4"]
 
 [project.scripts]
-imapledger = "imapledger.cli:app"
+postlatch = "postlatch.cli:app"
+imapledger = "postlatch.compat:legacy_main"
 
 [project.urls]
-Homepage = "https://github.com/ledgerwerk/imapledger"
-Repository = "https://github.com/ledgerwerk/imapledger"
-Issues = "https://github.com/ledgerwerk/imapledger/issues"
+Homepage = "https://github.com/ledgerwerk/postlatch"
+Repository = "https://github.com/ledgerwerk/postlatch"
+Issues = "https://github.com/ledgerwerk/postlatch/issues"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["imapledger*"]
+include = ["postlatch*"]
 
 [tool.setuptools.package-data]
-imapledger = ["decisions.toml", "py.typed"]
+postlatch = ["decisions.toml", "py.typed"]
 
 [tool.setuptools_scm]
-version_file = "imapledger/_version.py"
+version_file = "postlatch/_version.py"
 fallback_version = "0.0.0"
-parentdir_prefix_version = "imapledger-"
+parentdir_prefix_version = "postlatch-"
 local_scheme = "no-local-version"
 
 [tool.pytest.ini_options]

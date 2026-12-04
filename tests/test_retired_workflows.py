@@ -2,23 +2,23 @@ from __future__ import annotations
 
 from importlib import import_module
 
-from imapledger.application.operation_registry import OPERATION_SPECS
+from postlatch.application.operation_registry import OPERATION_SPECS
 
 
 def test_retired_category_modules_have_no_runtime_exports() -> None:
     modules = (
-        "imapledger.action_service",
-        "imapledger.analysis_service",
-        "imapledger.application.browsing",
-        "imapledger.application.legacy_clean",
-        "imapledger.application.state",
-        "imapledger.classification_state",
-        "imapledger.classifier",
-        "imapledger.cleaner",
-        "imapledger.policy",
-        "imapledger.rule_service",
-        "imapledger.rule_test_service",
-        "imapledger.settings_service",
+        "postlatch.action_service",
+        "postlatch.analysis_service",
+        "postlatch.application.browsing",
+        "postlatch.application.legacy_clean",
+        "postlatch.application.state",
+        "postlatch.classification_state",
+        "postlatch.classifier",
+        "postlatch.cleaner",
+        "postlatch.policy",
+        "postlatch.rule_service",
+        "postlatch.rule_test_service",
+        "postlatch.settings_service",
     )
 
     for module_name in modules:

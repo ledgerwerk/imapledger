@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from imapledger.application.doctor import DoctorOperation, DoctorRequest
-from imapledger.application.progress import ProgressOperation
-from imapledger.config import ImapSettings, Settings
-from imapledger.preflight import SourcePreflightResult
-from imapledger.progress_store import ProgressStore, account_identity_key
+from postlatch.application.doctor import DoctorOperation, DoctorRequest
+from postlatch.application.progress import ProgressOperation
+from postlatch.config import ImapSettings, Settings
+from postlatch.preflight import SourcePreflightResult
+from postlatch.progress_store import ProgressStore, account_identity_key
 
 
 def _settings() -> Settings:
@@ -60,7 +60,7 @@ def test_doctor_operation_delegates_read_only_preflight(monkeypatch) -> None:
         kwargs["event_callback"]("connected")
         return result
 
-    monkeypatch.setattr("imapledger.application.doctor.preflight_source", fake_preflight)
+    monkeypatch.setattr("postlatch.application.doctor.preflight_source", fake_preflight)
     operation = DoctorOperation(settings, mailbox_factory=mailbox_factory)
     request = DoctorRequest(
         folder="Spam",

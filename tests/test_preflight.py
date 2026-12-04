@@ -3,12 +3,13 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from imapledger.application.clean import CleanOperation, CleanRequest
-from imapledger.config import ImapSettings, MailSettings, Settings
-from imapledger.preflight import preflight_source
-from imapledger.routing_actions import RuleAction
-from imapledger.routing_models import RoutingRule, RuleSet, RuleType
-from imapledger.rules import RuleMatch
+
+from postlatch.application.clean import CleanOperation, CleanRequest
+from postlatch.config import ImapSettings, MailSettings, Settings
+from postlatch.preflight import preflight_source
+from postlatch.routing_actions import RuleAction
+from postlatch.routing_models import RoutingRule, RuleSet, RuleType
+from postlatch.rules import RuleMatch
 
 
 def _settings() -> Settings:

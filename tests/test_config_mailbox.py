@@ -3,10 +3,10 @@ from __future__ import annotations
 import inspect
 
 import pytest
-from imapledger.config_errors import ConfigSnapshotIntegrityError, ConfigStoreFolderMissingError
-from imapledger.config_mailbox import ConfigStoreMailbox, ConfigStoreOperationError
-from imapledger.config_snapshot import create_snapshot, serialize_snapshot
 
+from postlatch.config_errors import ConfigSnapshotIntegrityError, ConfigStoreFolderMissingError
+from postlatch.config_mailbox import ConfigStoreMailbox, ConfigStoreOperationError
+from postlatch.config_snapshot import create_snapshot, serialize_snapshot
 from tests.fakes import ConfigStoreFakeClient, raw_message
 
 STORE_FOLDER = "INBOX.imapledger.Config"
@@ -87,15 +87,35 @@ def test_metadata_search_is_header_only_and_filters_kind_and_tool() -> None:
 
     assert [item.tool for item in all_metadata] == ["xyz", "pyjev"]
     assert [item.tool for item in xyz_metadata] == ["xyz"]
-    assert fake.searches[0] == ["HEADER", "X-Imapledger-Kind", "config-snapshot"]
-    assert fake.searches[1][-3:] == ["HEADER", "X-Imapledger-Tool", "xyz"]
+    assert fake.searches == [
+        ["HEADER", "X-Postlatch-Kind", "config-snapshot"],
+        ["HEADER", "X-Imapledger-Kind", "config-snapshot"],
+        ["HEADER", "X-Postlatch-Kind", "config-snapshot"],
+        ["HEADER", "X-Imapledger-Kind", "config-snapshot"],
+    ]
     assert all("BODY.PEEK[]" not in selector[0] for selector in fake.fetch_selectors)
     assert all(item.uidvalidity == 42 for item in all_metadata)
 
 
+def test_legacy_and_new_snapshot_searches_union_and_deduplicate_uids() -> None:
+    old = _message("xyz", b"old = 1\n").replace(b"X-Postlatch-", b"X-Imapledger-")
+    new = _message("xyz", b"new = 2\n")
+    both = new.replace(
+        b"X-Postlatch-Kind: config-snapshot",
+        b"X-Postlatch-Kind: config-snapshot\r\nX-Imapledger-Kind: config-snapshot",
+    )
+    fake = ConfigStoreFakeClient({STORE_FOLDER: {1: old, 2: new, 3: both}})
+
+    with _mailbox(fake) as mailbox:
+        metadata = mailbox.list_snapshot_metadata()
+
+    assert [item.uid for item in metadata] == [1, 2, 3]
+    assert len({item.version_id for item in metadata}) == 2
+
+
 def test_metadata_scan_reports_malformed_snapshots_with_tool_identity() -> None:
     valid = _message()
-    malformed = valid.replace(b"X-Imapledger-Schema: 1", b"X-Imapledger-Schema: 9", 1)
+    malformed = valid.replace(b"X-Postlatch-Schema: 1", b"X-Postlatch-Schema: 9", 1)
     fake = ConfigStoreFakeClient({STORE_FOLDER: {1: malformed, 2: valid}})
 
     with _mailbox(fake) as mailbox:

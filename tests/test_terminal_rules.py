@@ -3,8 +3,8 @@ from __future__ import annotations
 from dataclasses import replace
 from types import SimpleNamespace
 
-from imapledger.routing_actions import RuleAction
-from imapledger.routing_models import (
+from postlatch.routing_actions import RuleAction
+from postlatch.routing_models import (
     MatcherOrigin,
     RoutingPlan,
     RoutingRule,
@@ -12,12 +12,12 @@ from imapledger.routing_models import (
     RuleSet,
     RuleType,
 )
-from imapledger.rules import RuleMatch
-from imapledger.terminal.actions import action_for_key
-from imapledger.terminal.app import TerminalRuntime
-from imapledger.terminal.components.confirm import confirm_fragments
-from imapledger.terminal.effects import EffectEvent
-from imapledger.terminal.events import (
+from postlatch.rules import RuleMatch
+from postlatch.terminal.actions import action_for_key
+from postlatch.terminal.app import TerminalRuntime
+from postlatch.terminal.components.confirm import confirm_fragments
+from postlatch.terminal.effects import EffectEvent
+from postlatch.terminal.events import (
     RuleLearningOutcome,
     RuleLearningRequest,
     RuleMigrationApplyRequest,
@@ -26,8 +26,8 @@ from imapledger.terminal.events import (
     RuleTestOutcome,
     RuleTestRequest,
 )
-from imapledger.terminal.reducer import reduce, reduce_event
-from imapledger.terminal.state import (
+from postlatch.terminal.reducer import reduce, reduce_event
+from postlatch.terminal.state import (
     ConfirmOverlay,
     EditorOverlay,
     MailPanel,
@@ -319,7 +319,7 @@ def test_learning_starts_from_opened_message_and_saving_is_explicit() -> None:
 
 
 def test_rules_detail_panel_scrolls_without_changing_list_selection() -> None:
-    from imapledger.terminal.components.rules_view import rules_detail_rows
+    from postlatch.terminal.components.rules_view import rules_detail_rows
 
     definition = "\n".join(f"definition line {index}" for index in range(30))
     rules = RuleSet((replace(_rule(), description=definition, definition=definition),))
@@ -353,7 +353,7 @@ def test_rules_list_navigation_remains_selection_and_tab_focuses_detail() -> Non
 
 
 def test_matcher_selection_stays_visible_and_detail_focus_scrolls() -> None:
-    from imapledger.terminal.components.rules_view import rules_detail_rows
+    from postlatch.terminal.components.rules_view import rules_detail_rows
 
     matchers = tuple(
         RuleMatcher(
@@ -374,7 +374,7 @@ def test_matcher_selection_stays_visible_and_detail_focus_scrolls() -> None:
 
 
 def test_empty_rules_view_offers_recipes_without_assuming_a_rule_exists() -> None:
-    from imapledger.terminal.components.rules_view import rule_list_rows, rules_detail_rows
+    from postlatch.terminal.components.rules_view import rule_list_rows, rules_detail_rows
 
     state = _rules_state(rules=RuleSet())
     rendered = "".join(text for _, text in rule_list_rows(state, width=80, focused=True))

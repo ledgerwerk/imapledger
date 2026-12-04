@@ -404,7 +404,7 @@ class ConfigLedger:
                     "Stored default path is outside the current home directory:\n"
                     f"    {target}\n\n"
                     "Specify the destination explicitly:\n"
-                    f"    imapledger config pull {meta.tool} --to {target}"
+                    f"    postlatch config pull {meta.tool} --to {target}"
                 ) from exc
         return target
 

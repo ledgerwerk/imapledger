@@ -3,11 +3,12 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-import imapledger.rules as rules_module
 import pytest
-from imapledger.config import ActionKind, MessageAction
-from imapledger.message import MailMessage
-from imapledger.rules import (
+
+import postlatch.rules as rules_module
+from postlatch.config import ActionKind, MessageAction
+from postlatch.message import MailMessage
+from postlatch.rules import (
     MailRule,
     RuleError,
     RuleMatch,

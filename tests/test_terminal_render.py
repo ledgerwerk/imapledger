@@ -1,22 +1,27 @@
 from dataclasses import replace
 from types import SimpleNamespace
 
-from imapledger.application.session import AppSession
-from imapledger.mail_service import MessageDetail
-from imapledger.mailbox import FolderInfo, MailboxItem
-from imapledger.message import MailMessage, MailSummary, parse_message
-from imapledger.terminal.app import TerminalRuntime
-from imapledger.terminal.components.detail_view import detail_rows
-from imapledger.terminal.components.footer import footer_fragments
-from imapledger.terminal.components.help import help_fragments
-from imapledger.terminal.components.jobs_view import _live_row
-from imapledger.terminal.components.list_view import folder_rows, message_rows
-from imapledger.terminal.components.rule_run_form import rule_run_form_fragments
-from imapledger.terminal.components.status import notice_line, status_line
-from imapledger.terminal.render import workspace_header
-from imapledger.terminal.rule_run_form import RuleRunDraft, RuleRunOverlay
-from imapledger.terminal.sanitize import terminal_safe, truncate_display_width
-from imapledger.terminal.state import (
+from prompt_toolkit.data_structures import Size
+from prompt_toolkit.layout import VSplit
+from prompt_toolkit.output import DummyOutput
+from prompt_toolkit.utils import get_cwidth
+
+from postlatch.application.session import AppSession
+from postlatch.mail_service import MessageDetail
+from postlatch.mailbox import FolderInfo, MailboxItem
+from postlatch.message import MailMessage, MailSummary, parse_message
+from postlatch.terminal.app import TerminalRuntime
+from postlatch.terminal.components.detail_view import detail_rows
+from postlatch.terminal.components.footer import footer_fragments
+from postlatch.terminal.components.help import help_fragments
+from postlatch.terminal.components.jobs_view import _live_row
+from postlatch.terminal.components.list_view import folder_rows, message_rows
+from postlatch.terminal.components.rule_run_form import rule_run_form_fragments
+from postlatch.terminal.components.status import notice_line, status_line
+from postlatch.terminal.render import workspace_header
+from postlatch.terminal.rule_run_form import RuleRunDraft, RuleRunOverlay
+from postlatch.terminal.sanitize import terminal_safe, truncate_display_width
+from postlatch.terminal.state import (
     MailPanel,
     MessageSection,
     Notice,
@@ -26,11 +31,7 @@ from imapledger.terminal.state import (
     WorkbenchState,
     Workspace,
 )
-from imapledger.terminal.theme import build_style, color_enabled_from_environment
-from prompt_toolkit.data_structures import Size
-from prompt_toolkit.layout import VSplit
-from prompt_toolkit.output import DummyOutput
-from prompt_toolkit.utils import get_cwidth
+from postlatch.terminal.theme import build_style, color_enabled_from_environment
 
 
 def test_terminal_safe_removes_ansi_strings_and_controls() -> None:
@@ -361,7 +362,7 @@ def test_message_job_and_footer_fragments_use_semantic_status_classes() -> None:
 def test_header_and_panel_titles_use_semantic_focus_and_connection_classes() -> None:
     connected = WorkbenchState(connection_status="CONNECTED")
     header = workspace_header(connected, width=120)
-    assert ("class:header.brand", " imapledger") in header
+    assert ("class:header.brand", " Postlatch") in header
     assert any(style == "class:workspace.active" and "1 Mail" in text for style, text in header)
     assert any(style == "class:connection.connected" and "CONNECTED" in text for style, text in header)
 

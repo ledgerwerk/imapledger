@@ -1,4 +1,4 @@
-"""Security-scoped IMAP automation."""
+"""Postlatch, security-scoped IMAP mail triage."""
 
 try:
     from ._version import __version__

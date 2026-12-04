@@ -3,15 +3,16 @@ from __future__ import annotations
 import sqlite3
 
 import pytest
-from imapledger.config import ImapSettings, Settings
-from imapledger.progress_store import (
+
+from postlatch.config import ImapSettings, Settings
+from postlatch.progress_store import (
     ProgressResumeError,
     ProgressStore,
     ProgressStoreError,
     account_identity_key,
     default_progress_path,
 )
-from imapledger.routing_actions import RuleAction
+from postlatch.routing_actions import RuleAction
 
 
 def _settings(host: str = "imap.example.org", username: str = "user@example.org") -> Settings:
@@ -50,7 +51,7 @@ def test_account_key_is_stable_and_default_database_uses_xdg_state_home(tmp_path
     assert account_identity_key(settings) != account_identity_key(_settings(username="other@example.org"))
 
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
-    assert default_progress_path() == tmp_path / "imapledger" / "progress.sqlite3"
+    assert default_progress_path() == tmp_path / "postlatch" / "progress.sqlite3"
 
 
 def test_begin_run_resumes_same_identity_and_preserves_stable_high_watermark(tmp_path) -> None:

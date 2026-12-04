@@ -3,9 +3,12 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-import imapledger.config as config_module
 import pytest
-from imapledger.config import (
+from ledgercore import AtomicWriteError
+from vaultconfig.secrets import DEFAULT_MIN_PASSPHRASE_LENGTH
+
+import postlatch.config as config_module
+from postlatch.config import (
     ActionKind,
     AuthSource,
     ConfigError,
@@ -24,8 +27,6 @@ from imapledger.config import (
     write_auth_config,
     write_settings,
 )
-from ledgercore import AtomicWriteError
-from vaultconfig.secrets import DEFAULT_MIN_PASSPHRASE_LENGTH
 
 
 def _settings(*, mail: MailSettings | None = None) -> Settings:
@@ -107,8 +108,8 @@ def test_legacy_spam_table_is_rejected_by_normal_loaders(tmp_path: Path) -> None
     for loader in (load_settings, load_imap_settings):
         with pytest.raises(ConfigError, match=r"\[spam\] configuration was removed") as raised:
             loader(path)
-        assert "imapledger rule migrate --preview" in str(raised.value)
-        assert "imapledger rule migrate --apply" in str(raised.value)
+        assert "postlatch rule migrate --preview" in str(raised.value)
+        assert "postlatch rule migrate --apply" in str(raised.value)
 
 
 def test_explicit_legacy_config_reader_extracts_migration_inputs(tmp_path: Path) -> None:

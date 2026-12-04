@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import pytest
-from imapledger import cli
-from imapledger.config import ImapSettings, Settings
-from imapledger.progress_store import ProgressStore, account_identity_key
-from imapledger.routing_config import load_routing_rules
 from typer.testing import CliRunner
+
+from postlatch import cli
+from postlatch.config import ImapSettings, Settings
+from postlatch.progress_store import ProgressStore, account_identity_key
+from postlatch.routing_config import load_routing_rules
 
 
 def _settings() -> Settings:
@@ -83,7 +84,7 @@ def test_bare_clean_is_retired_without_connecting(monkeypatch) -> None:
 
 
 def test_rule_migrate_cli_previews_then_applies_explicitly(tmp_path) -> None:
-    config = tmp_path / "imapledger.toml"
+    config = tmp_path / "postlatch.toml"
     path = tmp_path / "rules.toml"
     original = (
         '[rules]\nschema = 1\n\n[[rules.rule]]\nid = "github"\n'

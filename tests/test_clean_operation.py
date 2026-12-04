@@ -3,10 +3,11 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from imapledger.application.clean import CleanOperation, CleanRequest
-from imapledger.config import ImapSettings, Settings
-from imapledger.routing_models import RoutingRule, RuleSet, RuleType
-from imapledger.rules import RuleMatch
+
+from postlatch.application.clean import CleanOperation, CleanRequest
+from postlatch.config import ImapSettings, Settings
+from postlatch.routing_models import RoutingRule, RuleSet, RuleType
+from postlatch.rules import RuleMatch
 
 
 def _settings() -> Settings:
@@ -77,7 +78,7 @@ def test_clean_operation_passes_request_and_reports_touched_folders(monkeypatch,
         )
     )
     _Engine.report = report
-    monkeypatch.setattr("imapledger.application.clean.ProcessingEngine", _Engine)
+    monkeypatch.setattr("postlatch.application.clean.ProcessingEngine", _Engine)
     mailboxes: list[_Mailbox] = []
     stores: list[object] = []
 

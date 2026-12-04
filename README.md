@@ -1,6 +1,8 @@
-# imapledger
+# Postlatch
 
-imapledger is a security-scoped IMAP routing tool. Schema-5 ordered Rules with first-class deterministic Matchers and JEV fallback are the only mail automation model. Rules own Matchers and actions (`move`, `keep`, or `delete`). No rules means no automatic mail actions.
+Postlatch is a security-scoped terminal mail triage and routing tool.
+
+Schema-5 ordered Rules with first-class deterministic Matchers and JEV fallback are the only mail automation model. Rules own Matchers and actions (`move`, `keep`, or `delete`). No rules means no automatic mail actions.
 
 ## Safety model
 
@@ -8,7 +10,7 @@ imapledger is a security-scoped IMAP routing tool. Schema-5 ordered Rules with f
 - `rule preview` and exact-message evaluation are read-only. `rule apply` uses exact source-folder UIDs after read-only preflight.
 - Delete rules require explicit `--allow-delete` on apply, in addition to the normal apply confirmation. `--yes` only skips the confirmation prompt.
 - Mailbox sessions are bound to one source folder. Actions are checked against UIDVALIDITY, the current rules fingerprint, the exact UID, and the configured action. Preflight is best-effort, not transactional.
-- Destinations must already exist. Moves require IMAP MOVE support. imapledger does not create folders or fall back to COPY and EXPUNGE.
+- Destinations must already exist. Moves require IMAP MOVE support. postlatch does not create folders or fall back to COPY and EXPUNGE.
 - The semantic model receives message evidence only. Deterministic code controls rule order, permissions, destinations, and IMAP operations.
 
 A process with arbitrary code execution and the IMAP password could still create an unrestricted connection. Use a dedicated IMAP account and server-side ACLs when stronger isolation is needed.
@@ -16,8 +18,8 @@ A process with arbitrary code execution and the IMAP password could still create
 ## Install for development
 
 ```bash
-git clone https://github.com/ledgerwerk/imapledger
-cd imapledger
+git clone https://github.com/ledgerwerk/postlatch
+cd postlatch
 python -m venv .venv
 . .venv/bin/activate
 python -m pip install -e '.[dev]'
@@ -27,24 +29,24 @@ python -m pip install -e '.[dev]'
 
 ## Runtime compatibility
 
-Python 3.11+ and PyJEV 0.2.x are required. imapledger uses PyJEV `DecisionEngine` for semantic execution and explicitly selects TypeSafe, which is currently required for embedded-image analysis.
+Python 3.11+ and PyJEV 0.2.x are required. postlatch uses PyJEV `DecisionEngine` for semantic execution and explicitly selects TypeSafe, which is currently required for embedded-image analysis.
 
 ## Configure
 
 Discover exact server-side folder names before using them as rule sources or move destinations:
 
 ```bash
-imapledger folders --host imap.example.org --username me@example.org
+postlatch folders --host imap.example.org --username me@example.org
 ```
 
 Create connection settings only. `init` does not create folders or rules:
 
 ```bash
-imapledger init --host imap.example.org --username me@example.org
-imapledger config show
+postlatch init --host imap.example.org --username me@example.org
+postlatch config show
 ```
 
-The default configuration path is `$XDG_CONFIG_HOME/imapledger/config.toml`, or `~/.config/imapledger/config.toml` when `XDG_CONFIG_HOME` is unset. `rules.toml` is stored beside the selected config file. `init` never stores a password. The minimal configuration is:
+The default configuration path is `$XDG_CONFIG_HOME/postlatch/config.toml`, or `~/.config/postlatch/config.toml` when `XDG_CONFIG_HOME` is unset. `rules.toml` is stored beside the selected config file. `init` never stores a password. The minimal configuration is:
 
 ```toml
 [imap]
@@ -71,12 +73,12 @@ See [configuration](docs/configuration.md) for credential sources, vault recover
 Credential resolution defaults to hidden prompt authentication. The IMAP password is never stored in TOML or accepted as a command-line argument. Stored credentials are opt-in:
 
 ```bash
-python -m pip install 'imapledger[keyring]'  # optional OS keyring support
-imapledger auth set
-imapledger auth set --storage vault
-imapledger auth status --verbose
-imapledger auth change-passphrase
-imapledger auth delete
+python -m pip install 'postlatch[keyring]'  # optional OS keyring support
+postlatch auth set
+postlatch auth set --storage vault
+postlatch auth status --verbose
+postlatch auth change-passphrase
+postlatch auth delete
 ```
 
 `auth set` defaults to `--storage auto`, which uses an approved native OS keyring when available and otherwise fails with explicit options. It does not silently choose a file vault or prompt mode. The encrypted file vault uses a separate master passphrase and protects credentials at rest, not against malware running as the same user.
@@ -88,11 +90,11 @@ Rules are global unless `source_folders` narrows their scope. The rule ID is an 
 The shared recipe catalog is available from the CLI and the TUI:
 
 ```bash
-imapledger rule recipe list --search spam
-imapledger rule recipe show spam
-imapledger rule recipe add spam --id spam --destination INBOX.Junk --source-folder INBOX
-imapledger rule list
-imapledger rule show spam
+postlatch rule recipe list --search spam
+postlatch rule recipe show spam
+postlatch rule recipe add spam --id spam --destination INBOX.Junk --source-folder INBOX
+postlatch rule list
+postlatch rule show spam
 ```
 
 The Spam / scam recipe is an ordinary recipe rule. It preserves a conservative multi-signal detector using signals for unsolicited bulk, phishing or scams, identity deception, legitimate or expected mail, and safe automation. Strong legitimate evidence vetoes a match, and uncertain evidence is a non-match that allows later rules to run. Trusted authentication and provider evidence are used only when explicitly configured. The recipe has editable threshold options. Provider Spam markers alone are not sufficient to match.
@@ -142,47 +144,60 @@ trusted_provider_headers = ["X-Verified-Junk"]
 
 See [unified rules](docs/rules.md) for the complete schema, matching, recipe options, learning, and migration behavior.
 
-Manage deterministic conditions with `imapledger rule matcher list/add/edit/enable/disable/remove/revalidate`. Learning mode is per Rule (`off`, `review`, or `auto`, with `review` as the default). `imapledger rule learning` inspects local decisions and clears a candidate suppression. The learning store is separate from the rules file and defaults under `$XDG_STATE_HOME/imapledger/learning.sqlite3`.
+Manage deterministic conditions with `postlatch rule matcher list/add/edit/enable/disable/remove/revalidate`. Learning mode is per Rule (`off`, `review`, or `auto`, with `review` as the default). `postlatch rule learning` inspects local decisions and clears a candidate suppression. The learning store is separate from the rules file and defaults under `$XDG_STATE_HOME/postlatch/learning.sqlite3`.
 
 ## Preview and apply
 
 ```bash
-imapledger rule preview INBOX --limit 10
-imapledger rule preview --all-folders --limit 10
-imapledger rule evaluate --folder INBOX --uid 43724
-imapledger rule apply INBOX --limit 10
-imapledger rule apply --all-folders --limit 10
-imapledger progress list
-imapledger doctor
+postlatch rule preview INBOX --limit 10
+postlatch rule preview --all-folders --limit 10
+postlatch rule evaluate --folder INBOX --uid 43724
+postlatch rule apply INBOX --limit 10
+postlatch rule apply --all-folders --limit 10
+postlatch progress list
+postlatch doctor
 ```
 
 Preview does not change mail. Apply asks for confirmation by default, checks destinations, and applies the current rule plan to exact UIDs. Use `--rule ID` to evaluate one enabled rule. `--all-folders` skips non-selectable folders and Config Ledger. `--allow-delete` is required only when applying a configured Delete action. `clean FOLDER` remains a deprecated alias for preview or apply on one folder.
 
-The local SQLite progress database records resumable runs and safe per-UID outcomes. It defaults to `$XDG_STATE_HOME/imapledger/progress.sqlite3`, or `~/.local/state/imapledger/progress.sqlite3` when `XDG_STATE_HOME` is unset. See [rule runs](docs/cleaning.md) and [state and progress](docs/state.md).
+The local SQLite progress database records resumable runs and safe per-UID outcomes. It defaults to `$XDG_STATE_HOME/postlatch/progress.sqlite3`, or `~/.local/state/postlatch/progress.sqlite3` when `XDG_STATE_HOME` is unset. See [rule runs](docs/cleaning.md) and [state and progress](docs/state.md).
 
 ## Migrate older configuration
 
 Normal runtime configuration no longer accepts `[spam]`. Run explicit migration to inspect older schema-1 through schema-4 rule files and legacy Spam configuration:
 
 ```bash
-imapledger rule migrate --preview
-imapledger rule migrate --apply
+postlatch rule migrate --preview
+postlatch rule migrate --apply
 ```
 
 Migration previews do not write files. Review every warning before applying. Legacy `not_spam` and `review` category actions are not recreated automatically. Legacy source folders and Spam policy/evidence settings are converted where applicable. If the preview proposes a Delete rule, applying that migration also requires `--allow-delete`; this authorizes creation of the rule and does not delete mail. Any later mailbox deletion still needs `rule apply --allow-delete`.
+
+## Migrating from imapledger
+
+Postlatch uses new `postlatch` configuration, data, and state directories. It does not silently copy old files at startup. Inspect the migration first, then apply it explicitly:
+
+```bash
+postlatch migrate from-imapledger --preview
+postlatch migrate from-imapledger --apply
+```
+
+The migration is copy-first, retains legacy files and credentials, and refuses conflicting Postlatch data. It requires a vault passphrase during apply when encrypted credentials need migration. It makes no IMAP connection and does not change server folders or mail. Existing Config Ledger messages with `X-Imapledger-*` headers remain readable; new snapshots use `X-Postlatch-*` headers. The previous `imapledger` executable remains temporarily available with a deprecation warning and is scheduled for removal in Postlatch 1.0.0.
+
+Python imports are a breaking change: replace `imapledger.*` imports with `postlatch.*`. Postlatch intentionally does not ship an `imapledger` Python compatibility package.
 
 ## Configuration ledger and interactive console
 
 The optional Config Ledger stores readable snapshots of small configuration files in an existing IMAP folder. Snapshots are not encrypted and are not a secret store. See [configuration ledger](docs/config-store.md).
 
-Launch `imapledger ui` for mailbox browsing, rule evaluation, batch preview/apply, progress, diagnostics, and the Rules workbench. Press `R` to manage Rules, browse the searchable recipe catalog, and open each Rule's Matcher center for provenance, stale state, manual Matcher edits, lifecycle actions, and learning history. The workbench supports learning modes, scope, actions, recipe options, TOML preview, ordering, tests, and migration. System setup edits connection and credential settings only. See [interactive console](docs/ui.md).
+Launch `postlatch ui` for mailbox browsing, rule evaluation, batch preview/apply, progress, diagnostics, and the Rules workbench. Press `R` to manage Rules, browse the searchable recipe catalog, and open each Rule's Matcher center for provenance, stale state, manual Matcher edits, lifecycle actions, and learning history. The workbench supports learning modes, scope, actions, recipe options, TOML preview, ordering, tests, and migration. System setup edits connection and credential settings only. See [interactive console](docs/ui.md).
 
 ## Troubleshooting and privacy
 
 Start with the read-only protocol probe:
 
 ```bash
-imapledger doctor --verbose
+postlatch doctor --verbose
 ```
 
 Diagnostics do not include passwords, raw authentication payloads, exception messages, raw server responses, or message bytes. Verbose output and reports can still reveal folder names, account identifiers, UIDs, senders, and subjects, so redact them before sharing. Remote images are not fetched automatically by the TUI.

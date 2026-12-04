@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import pytest
-from imapledger.mailbox import PartialMoveError, ProcessingMailbox, UnsafeMailboxOperation
 
+from postlatch.mailbox import PartialMoveError, ProcessingMailbox, UnsafeMailboxOperation
 from tests.fakes import FolderAwareFakeClient, raw_message
 
 

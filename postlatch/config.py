@@ -10,6 +10,7 @@ from pathlib import Path
 from ledgercore import AtomicWriteError, atomic_write_text
 from vaultconfig.secrets import DEFAULT_MIN_PASSPHRASE_LENGTH
 
+from .identity import APP_NAME, CLI_NAME
 from .routing_actions import RuleAction
 
 DEFAULT_MAX_MESSAGE_BYTES = 2_000_000
@@ -145,7 +146,7 @@ class Settings:
 
 def default_config_path() -> Path:
     base = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-    return base / "imapledger" / "config.toml"
+    return base / APP_NAME / "config.toml"
 
 
 def _load_config_payload(
@@ -155,14 +156,14 @@ def _load_config_payload(
     try:
         payload = tomllib.loads(config_path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
-        raise ConfigError(f"config not found: {config_path}; run `imapledger init`") from exc
+        raise ConfigError(f"config not found: {config_path}; run `{CLI_NAME} init`") from exc
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise ConfigError(f"could not read config {config_path}: {exc}") from exc
     if "spam" in payload and not allow_legacy_spam:
         raise ConfigError(
             "[spam] configuration was removed. Mail behavior now belongs in rules.toml. "
-            "Run `imapledger rule migrate --preview` to inspect a migration, then "
-            "`imapledger rule migrate --apply`."
+            f"Run `{CLI_NAME} rule migrate --preview` to inspect a migration, then "
+            f"`{CLI_NAME} rule migrate --apply`."
         )
     return config_path, payload
 

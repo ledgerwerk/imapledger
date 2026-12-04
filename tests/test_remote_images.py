@@ -3,8 +3,9 @@ from __future__ import annotations
 import socket
 
 import pytest
-from imapledger.message import RemoteImageRef
-from imapledger.remote_images import RemoteImageError, RemoteImageLoader
+
+from postlatch.message import RemoteImageRef
+from postlatch.remote_images import RemoteImageError, RemoteImageLoader
 
 
 class _FakeResponse:

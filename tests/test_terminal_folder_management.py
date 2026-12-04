@@ -4,22 +4,23 @@ import asyncio
 from dataclasses import replace
 from pathlib import Path
 
-from imapledger.application.folders import FolderCreateRequest, FolderRenameRequest
-from imapledger.application.session import AppSession
-from imapledger.mailbox import FolderInfo
-from imapledger.terminal.actions import action_for_key, resolve_key
-from imapledger.terminal.app import TerminalRuntime
-from imapledger.terminal.folder_form import (
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
+
+from postlatch.application.folders import FolderCreateRequest, FolderRenameRequest
+from postlatch.application.session import AppSession
+from postlatch.mailbox import FolderInfo
+from postlatch.terminal.actions import action_for_key, resolve_key
+from postlatch.terminal.app import TerminalRuntime
+from postlatch.terminal.folder_form import (
     FolderCreateOverlay,
     FolderRenameOverlay,
     folder_form_prefix,
     folder_form_request,
     folder_form_suffix,
 )
-from imapledger.terminal.reducer import reduce
-from imapledger.terminal.state import UiMode, WorkbenchState
-from prompt_toolkit.input import create_pipe_input
-from prompt_toolkit.output import DummyOutput
+from postlatch.terminal.reducer import reduce
+from postlatch.terminal.state import UiMode, WorkbenchState
 
 
 def _folder(

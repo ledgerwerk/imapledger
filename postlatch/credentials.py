@@ -25,6 +25,7 @@ from vaultconfig.secrets import (
 )
 
 from .config import AuthSource, ImapSettings
+from .identity import APP_NAME, KEYRING_PREFIX
 
 
 class CredentialError(RuntimeError):
@@ -109,7 +110,7 @@ class CredentialBackend(Protocol):
 
 def default_credential_vault_path() -> Path:
     data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
-    return (data_home / "imapledger" / "credentials.enc").expanduser().absolute()
+    return (data_home / APP_NAME / "credentials.enc").expanduser().absolute()
 
 
 def credential_vault_path(path: Path | None = None) -> Path:
@@ -117,7 +118,7 @@ def credential_vault_path(path: Path | None = None) -> Path:
 
 
 def keyring_service(ref: CredentialRef) -> str:
-    return f"imapledger:{ref.normalized_host}:{ref.port}"
+    return f"{KEYRING_PREFIX}:{ref.normalized_host}:{ref.port}"
 
 
 def keyring_account(ref: CredentialRef) -> str:
@@ -130,7 +131,7 @@ def vault_secret_name(ref: CredentialRef) -> str:
         ensure_ascii=False,
         separators=(",", ":"),
     )
-    return f"imapledger:{identity}"
+    return f"{KEYRING_PREFIX}:{identity}"
 
 
 def _translate_vault_error(error: VaultError, *, source: AuthSource, operation: str) -> CredentialError:
@@ -156,8 +157,8 @@ def _translate_vault_error(error: VaultError, *, source: AuthSource, operation: 
         return CredentialTransactionError("credential vault changed during the operation")
     if isinstance(error, SecretStoreUnavailableError):
         return CredentialBackendUnavailableError(
-            "OS keyring backend is unavailable. Install `imapledger[keyring]` or use "
-            "`imapledger auth set --storage vault`."
+            "OS keyring backend is unavailable. Install `postlatch[keyring]` or use "
+            "`postlatch auth set --storage vault`."
         )
     if isinstance(error, VaultFormatError):
         return CredentialError("encrypted credential vault is invalid or unavailable")
@@ -222,7 +223,7 @@ class KeyringCredentialBackend:
 
     def probe(self) -> SecretBackendInfo:
         try:
-            return KeyringVault(service="imapledger-probe").probe()
+            return KeyringVault(service="postlatch-probe").probe()
         except VaultError as error:
             _raise_translated(error, source=self.source, operation="inspect")
 
@@ -285,7 +286,7 @@ class KeyringCredentialBackend:
         password = self.get(ref)
         if password is None:
             raise CredentialNotFoundError(
-                "IMAP credential is not configured in the OS keyring; run `imapledger auth set`"
+                "IMAP credential is not configured in the OS keyring; run `postlatch auth set`"
             )
         return password
 
@@ -385,7 +386,7 @@ class FileVaultCredentialBackend:
         password = self.get(ref, passphrase=passphrase)
         if password is None:
             raise CredentialNotFoundError(
-                "IMAP credential is not configured in the encrypted vault; run `imapledger auth set`"
+                "IMAP credential is not configured in the encrypted vault; run `postlatch auth set`"
             )
         return password
 
@@ -423,12 +424,12 @@ def credential_backend_for_storage(
         if storage == "auto":
             raise CredentialBackendUnavailableError(
                 "No supported OS keyring is available.\n\n"
-                "Install:\n    pip install 'imapledger[keyring]'\n\n"
-                "or use the encrypted file vault explicitly:\n    imapledger auth set --storage vault"
+                "Install:\n    pip install 'postlatch[keyring]'\n\n"
+                "or use the encrypted file vault explicitly:\n    postlatch auth set --storage vault"
             )
         reason = _keyring_unavailable_reason(info.reason if info is not None else None)
         raise CredentialBackendUnavailableError(
-            f"{reason}. Install `imapledger[keyring]` or use `imapledger auth set --storage vault`."
+            f"{reason}. Install `postlatch[keyring]` or use `postlatch auth set --storage vault`."
         )
     if storage in {"vault", "encrypted-file"}:
         return credential_backend_for(

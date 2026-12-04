@@ -1,11 +1,11 @@
 # Configuration
 
-The default configuration path is `$XDG_CONFIG_HOME/imapledger/config.toml`, or `~/.config/imapledger/config.toml` when `XDG_CONFIG_HOME` is unset. The unified schema-5 rules file is named `rules.toml` beside the selected config file. The IMAP password is never written to configuration. If `[imap.auth]` is omitted, credential resolution uses hidden prompt authentication. Rule preview, apply, and exact-message operations resolve credentials once per invocation; rule management and migration previews are local operations.
+The default configuration path is `$XDG_CONFIG_HOME/postlatch/config.toml`, or `~/.config/postlatch/config.toml` when `XDG_CONFIG_HOME` is unset. The unified schema-5 rules file is named `rules.toml` beside the selected config file. The IMAP password is never written to configuration. If `[imap.auth]` is omitted, credential resolution uses hidden prompt authentication. Rule preview, apply, and exact-message operations resolve credentials once per invocation; rule management and migration previews are local operations.
 
 ## IMAP credential sources
 
-`[imap.auth].source` accepts `prompt`, `keyring`, or `vault`. It selects where imapledger
-obtains the IMAP password, not where it is written in TOML. `imapledger config show`
+`[imap.auth].source` accepts `prompt`, `keyring`, or `vault`. It selects where postlatch
+obtains the IMAP password, not where it is written in TOML. `postlatch config show`
 displays the selected source, effective vault minimum, and non-secret `vault_path`, but never a password, vault
 passphrase, or ciphertext, and does not connect to IMAP.
 
@@ -19,13 +19,13 @@ which reads the IMAP password using hidden input and never accepts it as a comma
 argument:
 
 ```bash
-imapledger auth set
-imapledger auth set --storage keyring
-imapledger auth set --storage vault
-imapledger auth set --storage vault --replace
-imapledger auth status --verbose
-imapledger auth delete
-imapledger auth change-passphrase
+postlatch auth set
+postlatch auth set --storage keyring
+postlatch auth set --storage vault
+postlatch auth set --storage vault --replace
+postlatch auth status --verbose
+postlatch auth delete
+postlatch auth change-passphrase
 ```
 
 `auth set` defaults to `--storage auto`. Auto probes for an approved native OS keyring and
@@ -37,10 +37,10 @@ falls back to a file vault or prompt mode:
 No supported OS keyring is available.
 
 Install:
-    pip install 'imapledger[keyring]'
+    pip install 'postlatch[keyring]'
 
 or use the encrypted file vault explicitly:
-    imapledger auth set --storage vault
+    postlatch auth set --storage vault
 ```
 
 Choose `--storage keyring` to require an OS keyring, or `--storage vault` to explicitly
@@ -52,12 +52,12 @@ For a file vault, `[imap.auth].vault_path` optionally selects its location:
 ```toml
 [imap.auth]
 source = "vault"
-vault_path = "~/.local/share/imapledger/credentials.enc"
+vault_path = "~/.local/share/postlatch/credentials.enc"
 vault_min_passphrase_length = 10
 ```
 
-When omitted, imapledger uses `$XDG_DATA_HOME/imapledger/credentials.enc`, or
-`~/.local/share/imapledger/credentials.enc` when `XDG_DATA_HOME` is unset. A configured
+When omitted, postlatch uses `$XDG_DATA_HOME/postlatch/credentials.enc`, or
+`~/.local/share/postlatch/credentials.enc` when `XDG_DATA_HOME` is unset. A configured
 `~` is expanded at use time. The path is not secret, is safe to show in configuration, and
 allows separate config files to use separate vaults. The configured path is used by
 `auth set`, `auth status`, `auth delete`, `auth change-passphrase`, and runtime credential
@@ -68,16 +68,16 @@ the selected backend, `auth set` fails without changing the config or secret. Us
 `--replace` to explicitly target only this account's credential in the selected backend.
 If that entry is absent, `--replace` creates it; if present, it updates it. A failed
 replacement leaves the configured source unchanged. When the selected backend already
-matches the configured source, imapledger does not rewrite the source; when they differ,
+matches the configured source, postlatch does not rewrite the source; when they differ,
 the source changes only after a successful replacement. It never switches to prompt mode
 as an intermediate step. VaultConfig commits file-vault updates atomically. Keyring
 operations depend on the backend's own multi-step guarantees, which may be weaker.
 
 Setting a stored credential creates it in the secure backend before changing the config
-source. If config persistence fails, imapledger attempts to remove only the credential it
+source. If config persistence fails, postlatch attempts to remove only the credential it
 just created. If that rollback also fails, the error reports a possible orphaned
 credential. Deletion changes the config source to `prompt` before removing only the
-current account's credential. If deletion fails, imapledger restores the previous source;
+current account's credential. If deletion fails, postlatch restores the previous source;
 a failed restoration is reported as inconsistent state. Other credentials in a shared
 vault are retained.
 
@@ -121,11 +121,11 @@ A missing or unavailable credential in an explicitly selected keyring or vault i
 
 ## Configuration ledger
 
-The optional `[config_store]` section selects an existing IMAP folder for append-only configuration snapshots. The store is separate from local imapledger settings and ordered mail rules. `config show` is local-only and never connects to IMAP. Without `[config_store]`, `config list` reports that the store is disabled, while remote-store commands report an actionable configuration error. Snapshots are readable email, not encrypted secret storage. See the [configuration ledger guide](config-store.md).
+The optional `[config_store]` section selects an existing IMAP folder for append-only configuration snapshots. The store is separate from local postlatch settings and ordered mail rules. `config show` is local-only and never connects to IMAP. Without `[config_store]`, `config list` reports that the store is disabled, while remote-store commands report an actionable configuration error. Snapshots are readable email, not encrypted secret storage. See the [configuration ledger guide](config-store.md).
 
 ```toml
 [config_store]
-folder = "INBOX.imapledger.Config"
+folder = "INBOX.postlatch.Config"
 max_file_bytes = 1048576
 ```
 
@@ -168,26 +168,26 @@ source_folders = ["INBOX"]
 
 Rules are ordered, global by default, and do nothing when no rule matches. No rule is created automatically. Actions are `move`, `keep`, or `delete`; `move` requires an existing destination, and `keep` or `delete` must not specify one. Delete requires explicit authorization when applying. See [Unified routing rules](rules.md) for matching, recipes, trusted evidence, action safety, and examples.
 
-Schema 5 stores identified Matchers under each Rule and a local learning policy. Existing schema-4 `match_any` conditions are preserved as `migrated` Matchers by explicit `imapledger rule migrate --preview` and `--apply`; normal loading does not silently rewrite the file. See [Unified routing rules](rules.md) for Matcher lifecycle commands, learning modes, history, and thresholds.
+Schema 5 stores identified Matchers under each Rule and a local learning policy. Existing schema-4 `match_any` conditions are preserved as `migrated` Matchers by explicit `postlatch rule migrate --preview` and `--apply`; normal loading does not silently rewrite the file. See [Unified routing rules](rules.md) for Matcher lifecycle commands, learning modes, history, and thresholds.
 
 Connection setup is independent of rule setup:
 
 ```bash
-imapledger init --host imap.example.org --username me@example.org
-imapledger rule recipe list
-imapledger rule recipe add spam --destination INBOX.Junk
-imapledger config show
+postlatch init --host imap.example.org --username me@example.org
+postlatch rule recipe list
+postlatch rule recipe add spam --destination INBOX.Junk
+postlatch config show
 ```
 
-`init` writes only IMAP connection and authentication settings. It does not create folders or rules. Use exact, server-specific mailbox names. Discover them with `imapledger folders --config /path/to/config.toml` or `imapledger folders --host imap.example.org --username me@example.org`.
+`init` writes only IMAP connection and authentication settings. It does not create folders or rules. Use exact, server-specific mailbox names. Discover them with `postlatch folders --config /path/to/config.toml` or `postlatch folders --host imap.example.org --username me@example.org`.
 
 ## Removed Spam configuration and explicit migration
 
 Normal configuration loading rejects a legacy `[spam]` table and directs you to the explicit migration command. Do not remove the table manually before reviewing the migration if you want to preserve its supported values:
 
 ```bash
-imapledger rule migrate --preview
-imapledger rule migrate --apply
+postlatch rule migrate --preview
+postlatch rule migrate --apply
 ```
 
 The preview does not write files. Review the converted schema and every warning before applying. Migration can convert an explicitly configured legacy Spam action into an ordinary Spam / scam recipe rule, including its destination, source-folder scope, supported thresholds, and trusted evidence. If no legacy Spam action is configured, migration does not create a Spam rule. If rule ID `spam` already names an incompatible rule in the target file, resolve that ID conflict before migrating. Legacy `not_spam` and `review` actions are not migrated automatically. Create ordinary rules yourself for any desired non-Spam behavior.
@@ -195,7 +195,7 @@ The preview does not write files. Review the converted schema and every warning 
 If the preview includes a Delete rule, apply migration with `--allow-delete` as an explicit authorization to write a configuration that contains that rule:
 
 ```bash
-imapledger rule migrate --apply --allow-delete
+postlatch rule migrate --apply --allow-delete
 ```
 
-This migration authorization does not delete messages. A future mailbox run that applies a Delete action separately requires `imapledger rule apply ... --allow-delete`. Existing IMAP keywords and messages are not changed by configuration migration. Rules schemas 1 through 4 also require explicit conversion; see [rule migration](rules.md#explicit-migration).
+This migration authorization does not delete messages. A future mailbox run that applies a Delete action separately requires `postlatch rule apply ... --allow-delete`. Existing IMAP keywords and messages are not changed by configuration migration. Rules schemas 1 through 4 also require explicit conversion; see [rule migration](rules.md#explicit-migration).

@@ -3,8 +3,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from imapledger.routing_actions import RuleAction
-from imapledger.routing_config import (
+
+from postlatch.routing_actions import RuleAction
+from postlatch.routing_config import (
     RULE_SCHEMA,
     RoutingConfigError,
     load_routing_rules,
@@ -14,7 +15,7 @@ from imapledger.routing_config import (
     rules_fingerprint,
     write_routing_rules,
 )
-from imapledger.routing_models import (
+from postlatch.routing_models import (
     LearningMode,
     MatcherOrigin,
     RoutingModelError,
@@ -25,7 +26,7 @@ from imapledger.routing_models import (
     RuleType,
     rule_supports_learning,
 )
-from imapledger.rules import RuleMatch
+from postlatch.rules import RuleMatch
 
 
 def _semantic(
@@ -176,7 +177,7 @@ def test_schema_five_validation_rejects_invalid_rules(tmp_path: Path, rule_text:
 def load_routing_rules_from_text(text: str) -> RuleSet:
     import tomllib
 
-    from imapledger.routing_config import _parse_routing_rule
+    from postlatch.routing_config import _parse_routing_rule
 
     payload = tomllib.loads(text)
     table = payload["rules"]
@@ -427,7 +428,7 @@ def test_fingerprint_tracks_rule_behavior_and_shared_evidence() -> None:
 def test_recipe_fingerprint_tracks_recipe_revision(monkeypatch: pytest.MonkeyPatch) -> None:
     from dataclasses import replace
 
-    from imapledger.rule_recipes.spam import SPAM_RECIPE_SPEC, SpamRecipe
+    from postlatch.rule_recipes.spam import SPAM_RECIPE_SPEC, SpamRecipe
 
     rule = RoutingRule(
         "spam-detector",

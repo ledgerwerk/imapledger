@@ -12,6 +12,7 @@ from email.utils import format_datetime, parsedate_to_datetime
 from pathlib import Path
 
 from .config_errors import ConfigSnapshotError, ConfigSnapshotIntegrityError
+from .identity import CONFIG_SNAPSHOT_HEADER_PREFIX, DISPLAY_NAME, LEGACY_CONFIG_SNAPSHOT_HEADER_PREFIX
 
 SCHEMA_VERSION = 1
 MAX_FILE_BYTES = 10 * 1024 * 1024
@@ -197,6 +198,18 @@ def create_snapshot(
     )
 
 
+def snapshot_header(headers: Message, field: str) -> str | None:
+    new_values = headers.get_all(f"{CONFIG_SNAPSHOT_HEADER_PREFIX}-{field}", [])
+    legacy_values = headers.get_all(f"{LEGACY_CONFIG_SNAPSHOT_HEADER_PREFIX}-{field}", [])
+    if len(new_values) > 1 or len(legacy_values) > 1:
+        raise ConfigSnapshotIntegrityError(f"snapshot {field} metadata is duplicated")
+    new = str(new_values[0]) if new_values else None
+    legacy = str(legacy_values[0]) if legacy_values else None
+    if new is not None and legacy is not None and new != legacy:
+        raise ConfigSnapshotIntegrityError("conflicting Postlatch and legacy snapshot metadata")
+    return new if new is not None else legacy
+
+
 def serialize_snapshot(snapshot: ConfigSnapshot, *, username: str) -> bytes:
     meta = snapshot.meta
     if not isinstance(username, str) or not username or any(char in username for char in ("\x00", "\r", "\n")):
@@ -206,22 +219,23 @@ def serialize_snapshot(snapshot: ConfigSnapshot, *, username: str) -> bytes:
     if len(snapshot.content) != meta.size_bytes or sha256_bytes(snapshot.content) != meta.content_sha256:
         raise ConfigSnapshotIntegrityError("snapshot content does not match its metadata")
     message = EmailMessage(policy=default)
-    message["From"] = f"imapledger <{username}>"
+    message["From"] = f"{DISPLAY_NAME} <{username}>"
     message["To"] = username
-    message["Subject"] = f"[imapledger config] {meta.tool} @ {meta.version_id}"
+    message["Subject"] = f"[{DISPLAY_NAME} config] {meta.tool} @ {meta.version_id}"
     message["Date"] = format_datetime(_utc(meta.created_at))
-    message["Message-ID"] = meta.message_id or f"<{meta.version_id}@imapledger>"
-    message["X-Imapledger-Kind"] = "config-snapshot"
-    message["X-Imapledger-Schema"] = str(meta.schema)
-    message["X-Imapledger-Tool"] = meta.tool
-    message["X-Imapledger-Version"] = meta.version_id
-    message["X-Imapledger-Parents"] = ",".join(meta.parent_version_ids)
-    message["X-Imapledger-Content-SHA256"] = meta.content_sha256
-    message["X-Imapledger-Size"] = str(meta.size_bytes)
-    message["X-Imapledger-Default-Path"] = meta.default_path
-    message["X-Imapledger-Filename"] = meta.filename
+    message["Message-ID"] = meta.message_id or f"<{meta.version_id}@postlatch>"
+    prefix = CONFIG_SNAPSHOT_HEADER_PREFIX
+    message[f"{prefix}-Kind"] = "config-snapshot"
+    message[f"{prefix}-Schema"] = str(meta.schema)
+    message[f"{prefix}-Tool"] = meta.tool
+    message[f"{prefix}-Version"] = meta.version_id
+    message[f"{prefix}-Parents"] = ",".join(meta.parent_version_ids)
+    message[f"{prefix}-Content-SHA256"] = meta.content_sha256
+    message[f"{prefix}-Size"] = str(meta.size_bytes)
+    message[f"{prefix}-Default-Path"] = meta.default_path
+    message[f"{prefix}-Filename"] = meta.filename
     readable = (
-        "imapledger configuration snapshot\n"
+        "Postlatch configuration snapshot\n"
         f"Tool: {meta.tool}\nVersion: {meta.version_id}\n"
         f"SHA-256: {meta.content_sha256}\n\n" + snapshot.content.decode("utf-8")
     )
@@ -244,13 +258,21 @@ def parse_snapshot_metadata(
     message = BytesParser(policy=default).parsebytes(source) if isinstance(source, bytes) else source
 
     def required(name: str) -> str:
+        if name.startswith("X-Imapledger-"):
+            field = name.removeprefix("X-Imapledger-")
+            value = snapshot_header(message, field)
+            if value is None:
+                raise ConfigSnapshotIntegrityError(
+                    f"snapshot must contain exactly one {CONFIG_SNAPSHOT_HEADER_PREFIX}-{field} header"
+                )
+            return value
         values = message.get_all(name, [])
         if len(values) != 1:
             raise ConfigSnapshotIntegrityError(f"snapshot must contain exactly one {name} header")
         return str(values[0])
 
     if required("X-Imapledger-Kind") != "config-snapshot":
-        raise ConfigSnapshotIntegrityError("message is not an imapledger config snapshot")
+        raise ConfigSnapshotIntegrityError("message is not a Postlatch config snapshot")
     try:
         schema = int(required("X-Imapledger-Schema"))
     except ValueError as exc:

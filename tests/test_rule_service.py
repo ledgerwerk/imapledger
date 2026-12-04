@@ -4,13 +4,14 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from imapledger.routing_actions import RuleAction
-from imapledger.routing_config import (
+
+from postlatch.routing_actions import RuleAction
+from postlatch.routing_config import (
     RoutingConfigError,
     rules_content_fingerprint,
     write_routing_rules,
 )
-from imapledger.routing_models import (
+from postlatch.routing_models import (
     LearningMode,
     MatcherOrigin,
     RoutingRule,
@@ -19,9 +20,9 @@ from imapledger.routing_models import (
     RuleSet,
     RuleType,
 )
-from imapledger.routing_rule_service import RoutingRuleService
-from imapledger.rule_recipes import materialize_recipe
-from imapledger.rules import RuleMatch
+from postlatch.routing_rule_service import RoutingRuleService
+from postlatch.rule_recipes import materialize_recipe
+from postlatch.rules import RuleMatch
 
 
 def test_rule_mutations_preserve_actions_recipes_options_scope_and_evidence(tmp_path: Path) -> None:

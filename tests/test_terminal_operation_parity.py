@@ -1,8 +1,8 @@
 import ast
 from pathlib import Path
 
-from imapledger.application.operation_registry import OPERATION_BY_ID, OPERATION_SPECS, OperationMutability
-from imapledger.terminal.actions import _SESSION_ACTIONS, ACTION_SPECS
+from postlatch.application.operation_registry import OPERATION_BY_ID, OPERATION_SPECS, OperationMutability
+from postlatch.terminal.actions import _SESSION_ACTIONS, ACTION_SPECS
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -79,11 +79,12 @@ def _config_store_paths(tree: ast.Module) -> set[tuple[str, ...]]:
 
 
 def test_cli_operations_are_registered_for_terminal_parity() -> None:
-    cli_tree = ast.parse((ROOT / "imapledger/cli.py").read_text(encoding="utf-8"))
-    store_tree = ast.parse((ROOT / "imapledger/config_store_cli.py").read_text(encoding="utf-8"))
+    cli_tree = ast.parse((ROOT / "postlatch/cli.py").read_text(encoding="utf-8"))
+    store_tree = ast.parse((ROOT / "postlatch/config_store_cli.py").read_text(encoding="utf-8"))
     cli_paths = _decorated_cli_paths(cli_tree) | _config_store_paths(store_tree)
     cli_paths.discard(("clean",))
     cli_paths.discard(("mail", "classify"))
+    cli_paths.discard(("migrate", "from-imapledger"))
 
     registered_paths = {operation.cli_path for operation in OPERATION_SPECS}
     assert cli_paths <= registered_paths

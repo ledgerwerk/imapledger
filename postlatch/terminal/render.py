@@ -54,7 +54,7 @@ def _fit_fragments(parts: list[tuple[str, str]], width: int) -> StyleAndTextTupl
 
 def workspace_header(state: WorkbenchState, *, width: int) -> StyleAndTextTuples:
     workspace = state.workspace.value
-    parts: list[tuple[str, str]] = [("class:header.brand", " imapledger")]
+    parts: list[tuple[str, str]] = [("class:header.brand", " Postlatch")]
     if width < 70:
         parts.append(("class:workspace.active", f" · {_WORKSPACE_LABELS[workspace]}"))
         if workspace == "mail":

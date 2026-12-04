@@ -69,7 +69,7 @@ def load_routing_rules(path: Path | None = None) -> RuleSet:
     schema = table.get("schema")
     if isinstance(schema, bool) or not isinstance(schema, int) or schema != RULE_SCHEMA:
         raise RoutingConfigError(
-            f"rules schema must be {RULE_SCHEMA}; use `imapledger rule migrate --preview` for explicit migration"
+            f"rules schema must be {RULE_SCHEMA}; use `postlatch rule migrate --preview` for explicit migration"
         )
     default_match_at = _probability(table.get("default_match_at", 0.90), "rules.default_match_at")
     evidence = _parse_evidence(table.get("evidence", {}))

@@ -4,17 +4,17 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from imapledger import cli, config_store_cli
-from imapledger.application import doctor as doctor_operations
-from imapledger.config import ConfigStoreSettings, ImapSettings, Settings
-from imapledger.config_mailbox import ConfigStoreMailbox
-from imapledger.config_snapshot import create_snapshot, serialize_snapshot
-from imapledger.preflight import SourcePreflightResult
-from imapledger.routing_models import RoutingRule, RuleType
-from imapledger.routing_models import RuleMatch as RoutingRuleMatch
-from imapledger.routing_models import RuleSet as RoutingRuleSet
 from typer.testing import CliRunner
 
+from postlatch import cli, config_store_cli
+from postlatch.application import doctor as doctor_operations
+from postlatch.config import ConfigStoreSettings, ImapSettings, Settings
+from postlatch.config_mailbox import ConfigStoreMailbox
+from postlatch.config_snapshot import create_snapshot, serialize_snapshot
+from postlatch.preflight import SourcePreflightResult
+from postlatch.routing_models import RoutingRule, RuleType
+from postlatch.routing_models import RuleMatch as RoutingRuleMatch
+from postlatch.routing_models import RuleSet as RoutingRuleSet
 from tests.fakes import ConfigStoreFakeClient
 
 STORE_FOLDER = "INBOX.imapledger.Config"
@@ -52,7 +52,7 @@ def _remote_message(content: bytes = b"value = 1\n") -> bytes:
 
 
 def test_config_commands_list_push_versions_and_cat_without_spam_settings(monkeypatch, tmp_path):
-    config = tmp_path / "imapledger.toml"
+    config = tmp_path / "postlatch.toml"
     _write_config(config)
     local = tmp_path / "tool.toml"
     local.write_text("value = 1\n", encoding="utf-8")
@@ -88,7 +88,7 @@ def test_config_commands_list_push_versions_and_cat_without_spam_settings(monkey
 
 
 def test_config_push_requires_explicit_plaintext_acknowledgement(monkeypatch, tmp_path):
-    config = tmp_path / "imapledger.toml"
+    config = tmp_path / "postlatch.toml"
     _write_config(config)
     local = tmp_path / "secrets.toml"
     local.write_text('password = "do-not-print-this"\n', encoding="utf-8")
@@ -118,7 +118,7 @@ def test_config_push_requires_explicit_plaintext_acknowledgement(monkeypatch, tm
 
 
 def test_config_pull_confirms_overwrite_and_force_can_show_diff(monkeypatch, tmp_path):
-    config = tmp_path / "imapledger.toml"
+    config = tmp_path / "postlatch.toml"
     _write_config(config)
     target = tmp_path / "existing.toml"
     target.write_text("value = 0\n", encoding="utf-8")
@@ -157,7 +157,7 @@ def test_config_pull_confirms_overwrite_and_force_can_show_diff(monkeypatch, tmp
 
 
 def test_config_diff_returns_one_for_differences_and_zero_when_identical(monkeypatch, tmp_path):
-    config = tmp_path / "imapledger.toml"
+    config = tmp_path / "postlatch.toml"
     _write_config(config)
     local = tmp_path / "local.toml"
     local.write_text("value = 0\n", encoding="utf-8")
@@ -221,7 +221,7 @@ def test_config_list_is_graceful_without_store_and_remote_commands_require_it(mo
 
 @pytest.mark.parametrize("store_exists", [True, False])
 def test_doctor_checks_config_store_folder_read_only(monkeypatch, tmp_path, store_exists):
-    from imapledger import cli as cli_module
+    from postlatch import cli as cli_module
 
     store_folder = STORE_FOLDER
     settings = Settings(
@@ -306,7 +306,7 @@ def test_clean_rejects_rule_destination_matching_config_store_before_credentials
 
 
 def test_config_cli_reports_history_conflict_and_supports_explicit_version(monkeypatch, tmp_path):
-    config = tmp_path / "imapledger.toml"
+    config = tmp_path / "postlatch.toml"
     _write_config(config)
     base = create_snapshot(
         tool="xyz",
@@ -355,7 +355,7 @@ def test_config_cli_reports_history_conflict_and_supports_explicit_version(monke
 
 
 def test_config_cli_uses_existing_credential_error_flow(monkeypatch, tmp_path):
-    config = tmp_path / "imapledger.toml"
+    config = tmp_path / "postlatch.toml"
     _write_config(config)
 
     def fail_resolver(imap):

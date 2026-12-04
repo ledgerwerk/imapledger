@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from imapledger.evidence import (
+from postlatch.evidence import (
     MAX_LINK_DOMAINS,
     MailboxContext,
     build_jev_state,
@@ -8,7 +8,7 @@ from imapledger.evidence import (
     normalize_domain,
     organizational_domain,
 )
-from imapledger.message import MailMessage
+from postlatch.message import MailMessage
 
 
 def _message(**overrides: object) -> MailMessage:

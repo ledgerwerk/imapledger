@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from imapledger.config import ImapSettings, Settings
-from imapledger.mail_service import MailService
-from imapledger.mailbox import MailboxItem, MessageSort
-from imapledger.message import MailSummary, parse_message
+from postlatch.config import ImapSettings, Settings
+from postlatch.mail_service import MailService
+from postlatch.mailbox import MailboxItem, MessageSort
+from postlatch.message import MailSummary, parse_message
 
 
 def test_mail_service_lists_pages_and_opens_messages_read_only(monkeypatch) -> None:
@@ -29,7 +29,7 @@ def test_mail_service_lists_pages_and_opens_messages_read_only(monkeypatch) -> N
         def fetch_uid(self, uid):
             return MailboxItem(uid, message=message)
 
-    monkeypatch.setattr("imapledger.mail_service.BrowserMailbox", FakeBrowserMailbox)
+    monkeypatch.setattr("postlatch.mail_service.BrowserMailbox", FakeBrowserMailbox)
     service = MailService(
         Settings(imap=ImapSettings(host="imap.example.org", username="user@example.org")),
         "secret",
