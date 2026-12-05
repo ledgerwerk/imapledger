@@ -175,6 +175,31 @@ class RuleHistoryOutcome:
 
 
 @dataclass(frozen=True, slots=True)
+class RuleDiscoverySuggestionsRequest:
+    rule_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RuleDiscoverySuggestionsOutcome:
+    rule_id: str | None
+    suggestions: tuple[object, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class RuleDiscoveryReviewRequest:
+    operation: str
+    proposal_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class RuleDiscoveryReviewOutcome:
+    operation: str
+    proposal_id: str
+    rules: RoutingRuleSet | None
+    detail: str
+
+
+@dataclass(frozen=True, slots=True)
 class RuleRunEffectRequest:
     request_id: str
     request: object

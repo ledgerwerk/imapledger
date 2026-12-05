@@ -18,7 +18,16 @@ _MAILBOX_WRITES = frozenset(
         "jobs.rule-run.execute",
     }
 )
-_RULE_WRITES = frozenset({"rules.mutate", "rules.migration.apply", "rules.learn.save", "rules.clear-suppression"})
+_RULE_WRITES = frozenset(
+    {
+        "rules.mutate",
+        "rules.migration.apply",
+        "rules.learn.save",
+        "rules.clear-suppression",
+        "rules.discovery.accept",
+        "rules.discovery.reject",
+    }
+)
 _CONFIG_WRITES = frozenset({"config.ledger.push", "config.ledger.pull.apply"})
 
 

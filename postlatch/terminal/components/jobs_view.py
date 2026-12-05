@@ -29,7 +29,16 @@ def jobs_rows(state: WorkbenchState, *, width: int, height: int = 24) -> list[tu
 def visible_result_capacity(state: WorkbenchState, height: int) -> int:
     item = _selected_detail_item(state)
     if state.jobs_view == "detail":
-        header_lines = 10 + len(item.progress) + bool(item.row_count_dropped) if isinstance(item, JobState) else 9
+        discovery_lines = (
+            1 + (0 if item.status in {"running", "stop-requested"} else 1 + bool(item.discovery_proposal_ids))
+            if isinstance(item, JobState) and getattr(item.request, "purpose", "route") == "discover"
+            else 0
+        )
+        header_lines = (
+            10 + len(item.progress) + bool(item.row_count_dropped) + discovery_lines
+            if isinstance(item, JobState)
+            else 9
+        )
     elif state.jobs_view == "errors":
         header_lines = 4 + bool(item.row_count_dropped) if isinstance(item, JobState) else 3
     else:
@@ -55,7 +64,10 @@ def _list_rows(state: WorkbenchState, width: int) -> list[tuple[str, str]]:
         fragments.append(("class:muted", "\n No active jobs or saved progress runs match this filter.\n"))
         return fragments
 
-    header = "\n   Type     Status             Source / folders                 Mode       Scanned  Errors  Run\n"
+    header = (
+        "\n   Type     Status             Source / folders                 Mode       "
+        "Processed / scanned  Errors  Run\n"
+    )
     fragments.append(("class:header", header))
     start = min(max(state.job_index - 8, 0), max(len(items) - 16, 0))
     end = min(start + 16, len(items))
@@ -68,7 +80,13 @@ def _list_rows(state: WorkbenchState, width: int) -> list[tuple[str, str]]:
         if isinstance(item, JobState):
             request = item.request
             folders = ", ".join(getattr(request, "folders", ()))
-            mode = "apply" if getattr(request, "apply", False) else "preview"
+            mode = (
+                "discover"
+                if getattr(request, "purpose", "route") == "discover"
+                else "apply"
+                if getattr(request, "apply", False)
+                else "preview"
+            )
             scanned, errors = _job_counts(item)
             row = (
                 f"{marker} active   {item.status:<18} {folders:<32.32} {mode:<10} "
@@ -102,11 +120,23 @@ def _detail_rows(state: WorkbenchState, width: int, visible_rows: int) -> list[t
         request = item.request
         folders = tuple(terminal_line(str(folder)) for folder in getattr(request, "folders", ()))
         rule_scope = terminal_line(str(getattr(request, "rule_scope", None) or "all enabled"))
-        mode = "APPLY" if getattr(request, "apply", False) else "PREVIEW"
+        mode = (
+            "DISCOVER"
+            if getattr(request, "purpose", "route") == "discover"
+            else "APPLY"
+            if getattr(request, "apply", False)
+            else "PREVIEW"
+        )
         status = item.status.replace("-", " ").upper()
         limit = getattr(request, "limit", None)
         limit_text = f"{limit} per folder" if limit is not None else "unlimited per folder"
-        scanned, matched, moved, errors = _job_totals(item)
+        processed, matched, moved, errors = _job_totals(item)
+        if limit is None or not folders:
+            processed_text = f"{processed} processed"
+        elif len(folders) == 1:
+            processed_text = f"{processed} / {limit} processed"
+        else:
+            processed_text = f"{processed} / max {limit * len(folders)} processed"
         fragments.extend(
             [
                 ("class:header", f" Active job {item.id} · {status}\n"),
@@ -119,12 +149,35 @@ def _detail_rows(state: WorkbenchState, width: int, visible_rows: int) -> list[t
                 ),
                 (
                     "",
-                    f" Progress: {scanned} scanned"
-                    + (f" / max {limit} per folder" if limit is not None else "")
-                    + f" · {matched} matched · {moved} moved · {errors} errors\n",
+                    f" Progress: {processed_text} · {matched} matched · {moved} moved · {errors} errors\n",
                 ),
             ]
         )
+        if getattr(request, "purpose", "route") == "discover":
+            fragments.append(
+                (
+                    "class:muted",
+                    " Classification: "
+                    f"{item.jev_classification_count} JEV · {item.matcher_classification_count} Matcher · "
+                    f"{item.no_match_count} no match\n",
+                )
+            )
+            if item.status not in {"running", "stop-requested"}:
+                fragments.append(
+                    (
+                        "class:muted",
+                        " Discovery: "
+                        f"{item.discovery_candidate_groups} candidate groups / "
+                        f"{item.discovery_repeated_groups} repeated · "
+                        f"{item.discovery_checks} JEV checks · {item.discovery_suggestions} suggestions · "
+                        f"{item.discovery_deferred} deferred · {item.discovery_conflicts} conflicts\n",
+                    )
+                )
+                if item.discovery_proposal_ids:
+                    short_ids = ", ".join(proposal_id[:16] for proposal_id in item.discovery_proposal_ids[:3])
+                    remaining = len(item.discovery_proposal_ids) - 3
+                    suffix = f", +{remaining} more" if remaining > 0 else ""
+                    fragments.append(("class:muted", f" Proposal IDs: {short_ids}{suffix}\n"))
         if item.error_title:
             title = terminal_line(item.error_title)
             detail = terminal_line(item.error_detail or "")
@@ -248,7 +301,7 @@ def _error_rows(state: WorkbenchState, width: int, visible_rows: int) -> list[tu
     fragments: list[tuple[str, str]] = [("class:header", " Errors · safe error codes only\n")]
     if isinstance(item, JobState):
         retained_count = item.retained_error_count
-        total_count = item.live_error_count
+        total_count = item.error_count
         source = None
         maximum = max(retained_count - visible_rows, 0)
         start_offset = maximum if state.job_follow_tail else min(state.job_scroll, maximum)
@@ -325,26 +378,20 @@ def _selected_detail_item(state: WorkbenchState) -> object | None:
 
 
 def _job_totals(job: JobState) -> tuple[int, int, int, int]:
-    scanned = sum(getattr(run, "scanned_count", 0) for _folder, run in job.progress)
-    matched = sum(getattr(run, "match_count", 0) for _folder, run in job.progress)
-    moved = sum(getattr(run, "moved_count", 0) for _folder, run in job.progress)
-    errors = max(job.live_error_count, sum(getattr(run, "error_count", 0) for _folder, run in job.progress))
-    return scanned, matched, moved, errors
+    return job.processed_count, job.matched_count, job.moved_count, job.error_count
 
 
 def _job_counts(job: JobState) -> tuple[int, int]:
-    scanned = sum(getattr(run, "scanned_count", 0) for _folder, run in job.progress)
-    errors = sum(getattr(run, "error_count", 0) for _folder, run in job.progress)
-    return scanned, errors
+    return job.processed_count, job.error_count
 
 
 def _progress_summary(folder: str, run: object) -> str:
     return (
-        f" {folder}: {getattr(run, 'status', 'unknown')} · "
-        f"scanned {getattr(run, 'scanned_count', 0)} · "
-        f"matched {getattr(run, 'match_count', 0)} · "
-        f"moved {getattr(run, 'moved_count', 0)} · "
-        f"errors {getattr(run, 'error_count', 0)}"
+        f" Saved run · {folder}: {getattr(run, 'status', 'unknown')} · "
+        f"scanned total {getattr(run, 'scanned_count', 0)} · "
+        f"matched total {getattr(run, 'match_count', 0)} · "
+        f"moved total {getattr(run, 'moved_count', 0)} · "
+        f"errors total {getattr(run, 'error_count', 0)}"
     )
 
 

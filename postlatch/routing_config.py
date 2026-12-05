@@ -115,6 +115,8 @@ def _parse_learning_policy(value: object) -> LearningPolicy:
         "min_safe_probability",
         "min_exclusive_probability",
         "max_learning_calls_per_run",
+        "discovery_min_support",
+        "max_discovery_checks_per_run",
     }
     unknown = set(value) - allowed
     if unknown:
@@ -127,6 +129,8 @@ def _parse_learning_policy(value: object) -> LearningPolicy:
             min_safe_probability=value.get("min_safe_probability", 0.95),
             min_exclusive_probability=value.get("min_exclusive_probability", 0.95),
             max_learning_calls_per_run=value.get("max_learning_calls_per_run", 20),
+            discovery_min_support=value.get("discovery_min_support", 2),
+            max_discovery_checks_per_run=value.get("max_discovery_checks_per_run", 20),
         )
     except (RoutingModelError, TypeError, ValueError) as exc:
         raise RoutingConfigError(f"invalid [rules.learning]: {exc}") from exc
@@ -296,6 +300,8 @@ def render_routing_rules(rules: RuleSet) -> str:
         f"min_safe_probability = {policy.min_safe_probability:g}",
         f"min_exclusive_probability = {policy.min_exclusive_probability:g}",
         f"max_learning_calls_per_run = {policy.max_learning_calls_per_run}",
+        f"discovery_min_support = {policy.discovery_min_support}",
+        f"max_discovery_checks_per_run = {policy.max_discovery_checks_per_run}",
     ]
     if rules.evidence.trusted_authserv_ids or rules.evidence.trusted_provider_headers:
         lines.extend(
@@ -404,6 +410,8 @@ def _learning_policy_data(policy: LearningPolicy) -> dict[str, object]:
         "min_safe_probability": policy.min_safe_probability,
         "min_exclusive_probability": policy.min_exclusive_probability,
         "max_learning_calls_per_run": policy.max_learning_calls_per_run,
+        "discovery_min_support": policy.discovery_min_support,
+        "max_discovery_checks_per_run": policy.max_discovery_checks_per_run,
     }
 
 

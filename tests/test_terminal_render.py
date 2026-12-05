@@ -191,11 +191,11 @@ def test_status_context_summarizes_rules_and_running_jobs() -> None:
             width=160,
         )
     )
-    run = SimpleNamespace(scanned_count=37, match_count=12, error_count=0)
     job = SimpleNamespace(
         status="running",
-        progress=(("INBOX", run),),
-        live_error_count=0,
+        processed_count=37,
+        matched_count=12,
+        error_count=0,
     )
     jobs_status = "".join(
         text
@@ -206,7 +206,7 @@ def test_status_context_summarizes_rules_and_running_jobs() -> None:
     )
 
     assert "4 rules · advertisement · enabled" in rules_status
-    assert "RUNNING · 37 scanned · 12 matched · 0 errors" in jobs_status
+    assert "RUNNING · 37 processed · 12 matched · 0 errors" in jobs_status
     assert "CONNECTED · JEV unavailable · 1 job" in jobs_status
 
 
@@ -264,6 +264,21 @@ def test_rule_run_form_renders_message_queues_and_local_history() -> None:
     rendered = "".join(text for _, text in rule_run_form_fragments(overlay, width=80))
     assert "RULE RUN" in rendered
     assert "1 selected · INBOX" in rendered
+    assert "10 per folder" in rendered
+    assert "Next 10 outdated messages" in rendered
+
+    multi_folder = replace(
+        overlay,
+        draft=replace(overlay.draft, folders=("INBOX", "Archive"), limit=1000, message_selection="continue"),
+    )
+    multi_rendered = "".join(text for _, text in rule_run_form_fragments(multi_folder, width=100))
+    assert "1000 per folder" in multi_rendered
+    assert "Up to 1000 unchecked messages per selected folder" in multi_rendered
+
+    unlimited = replace(multi_folder, draft=replace(multi_folder.draft, limit=None))
+    unlimited_rendered = "".join(text for _, text in rule_run_form_fragments(unlimited, width=100))
+    assert "Unlimited per folder" in unlimited_rendered
+    assert "All remaining unchecked messages per selected folder" in unlimited_rendered
     assert "Messages" in rendered
     assert "Recheck outdated" in rendered
     assert "Local history" in rendered

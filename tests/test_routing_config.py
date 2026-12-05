@@ -17,6 +17,7 @@ from postlatch.routing_config import (
 )
 from postlatch.routing_models import (
     LearningMode,
+    LearningPolicy,
     MatcherOrigin,
     RoutingModelError,
     RoutingRule,
@@ -571,3 +572,26 @@ def test_schema_one_migration_converts_rules_and_schema_two_match_to_match_any(t
     assert converted.source_schema == 2
     assert converted.rules.rules[0].match_any == (RuleMatch(from_address="ci@example.org"),)
     assert any("fallback destination" in warning for warning in converted.warnings)
+
+
+def test_discovery_learning_policy_defaults_validation_and_round_trip(tmp_path: Path) -> None:
+    defaults = LearningPolicy()
+    assert defaults.discovery_min_support == 2
+    assert defaults.max_discovery_checks_per_run == 20
+
+    policy = LearningPolicy(discovery_min_support=4, max_discovery_checks_per_run=7)
+    rules = RuleSet(learning_policy=policy)
+    path = tmp_path / "rules.toml"
+    write_routing_rules(rules, path)
+    loaded = load_routing_rules(path)
+    assert loaded.learning_policy == policy
+
+    path.write_text(
+        f"[rules]\nschema = {RULE_SCHEMA}\n\n[rules.learning]\ndiscovery_min_support = 0\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(RoutingConfigError, match="discovery_min_support"):
+        load_routing_rules(path)
+
+    with pytest.raises(RoutingModelError, match="max_discovery_checks_per_run"):
+        LearningPolicy(max_discovery_checks_per_run=-1)

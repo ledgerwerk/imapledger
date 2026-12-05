@@ -55,4 +55,6 @@ The form shows local `Checked`, `Outdated`, `Pending`, and `Errors` counts when 
 
 Rules (`2`) provides rule, Matcher, recipe, learning, migration, and testing workflows. Config Ledger (`4`) provides snapshot browsing, diffs, pushes, and pull previews. Pulls can overwrite local files and require confirmation. Applying a pull to the active configuration reloads the session and disconnects it.
 
+Matcher discovery is available from the `X` rule-run form. It scans read-only, writes pending suggestions only to the local learning database, and never modifies `rules.toml`, even for `learning = "auto"`. In Jobs, press `S` to jump from a discovery run with proposals to the review queue. In Rules, `S` opens all pending suggestions and `s` filters to the selected Rule. Enter opens a proposal; `h`/`l` browse its examples, `e` opens the selected message read-only, `a` explicitly accepts the deterministic Matcher, and `x` rejects and suppresses it.
+
 The command palette and contextual help expose actions for the current workspace. Consult the CLI help for noninteractive operations and their options.

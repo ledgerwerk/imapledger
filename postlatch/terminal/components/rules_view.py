@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from prompt_toolkit.formatted_text import StyleAndTextTuples
 
+from ...application.rules import matcher_values
 from ...rule_recipes import list_recipes
 from ...rules import describe_match
 from ..sanitize import terminal_line, terminal_safe, truncate_display_width
@@ -46,7 +47,11 @@ def rule_list_rows(state: WorkbenchState, *, width: int, focused: bool) -> Style
 
 def rules_detail_rows(state: WorkbenchState, *, width: int, visible_lines: int = 20) -> StyleAndTextTuples:
     view = state.rules_view
-    if view == "matchers":
+    if view == "suggestions":
+        rows = _discovery_suggestion_rows(state, width)
+    elif view == "suggestion-detail":
+        rows = _discovery_suggestion_detail_rows(state, width)
+    elif view == "matchers":
         rows = _matcher_rows(state, width)
     elif view == "recipes":
         rows = _recipe_rows(state, width)
@@ -64,7 +69,7 @@ def rules_detail_rows(state: WorkbenchState, *, width: int, visible_lines: int =
         rows = _rule_detail_rows(state, width)
     lines = [(style, line) for style, text in rows for line in text.splitlines(keepends=True)]
     start = min(max(state.rules_scroll, 0), max(len(lines) - visible_lines, 0))
-    if state.rules_panel == "list" and view in {"matchers", "recipes", "history"}:
+    if state.rules_panel == "list" and view in {"matchers", "recipes", "history", "suggestions"}:
         selected = next(
             (index for index, (style, _) in enumerate(lines) if "class:list.selected" in style),
             None,
@@ -214,6 +219,77 @@ def _history_rows(state: WorkbenchState, width: int) -> StyleAndTextTuples:
                 )
             )
             fragments.append(("", f"   Condition: {terminal_line(str(record.candidate))}\n"))
+    return _fit(fragments, width)
+
+
+def _discovery_suggestion_rows(state: WorkbenchState, width: int) -> StyleAndTextTuples:
+    filter_rule_id = state.discovery_suggestion_rule_filter
+    scope = f"Rule {terminal_line(filter_rule_id)}" if filter_rule_id else "all Rules"
+    suggestions = state.discovery_suggestions
+    fragments: StyleAndTextTuples = [
+        ("class:header", f" Matcher discovery suggestions · {len(suggestions)} pending · {scope}\n")
+    ]
+    if not suggestions:
+        fragments.append(
+            ("class:muted", " No pending suggestions. Run Discover Matchers or return to the Rules list.\n")
+        )
+        return fragments
+    for index, suggestion in enumerate(suggestions):
+        selected = index == state.discovery_suggestion_index
+        style = "class:list.selected" if selected else ""
+        candidate = describe_match(matcher_values(suggestion.candidate))
+        row = (
+            f"{'>' if selected else ' '} {suggestion.rule_id} · support {suggestion.support_count} · "
+            f"safe {suggestion.safe_probability:.0%} · {candidate}"
+        )
+        fragments.append((style, truncate_display_width(terminal_line(row), max(1, width - 1)) + "\n"))
+        if selected:
+            fragments.append(
+                ("class:muted", f"   Proposal {terminal_line(suggestion.proposal_id[:20])} · Enter to inspect\n")
+            )
+    return fragments
+
+
+def _discovery_suggestion_detail_rows(state: WorkbenchState, width: int) -> StyleAndTextTuples:
+    if not 0 <= state.discovery_suggestion_index < len(state.discovery_suggestions):
+        return [("class:muted", " No pending Matcher suggestion is selected.\n")]
+    suggestion = state.discovery_suggestions[state.discovery_suggestion_index]
+    fragments: StyleAndTextTuples = [
+        ("class:header", f" Matcher suggestion · {terminal_line(suggestion.rule_id)}\n"),
+        ("", f" Proposal ID: {terminal_line(suggestion.proposal_id)}\n"),
+        ("", f" Action: {terminal_line(suggestion.target_action)}\n"),
+        ("", f" Candidate: {terminal_line(describe_match(matcher_values(suggestion.candidate)))}\n"),
+        ("", f" Support: {suggestion.support_count} messages · {suggestion.sample_match_count} sample matches\n"),
+        (
+            "",
+            f" Confidence: {suggestion.candidate_confidence:.2f} · safe {suggestion.safe_probability:.2f} · "
+            f"exclusive {suggestion.exclusive_probability:.2f}\n",
+        ),
+        ("", f" Model: {terminal_line(suggestion.model or 'unknown')} · status {suggestion.status}\n"),
+        ("class:header", "\n Stored source examples (metadata only)\n"),
+    ]
+    if not suggestion.evidence:
+        fragments.append(("class:warning", " No source examples are available for inspection.\n"))
+    for index, example in enumerate(suggestion.evidence):
+        selected = index == state.discovery_example_index
+        marker = ">" if selected else " "
+        style = "class:list.selected" if selected else ""
+        fragments.append(
+            (
+                style,
+                f" {marker} {index + 1}. {terminal_line(example.source_folder)} · UID {example.uid} "
+                f"(UIDVALIDITY {example.uidvalidity})\n",
+            )
+        )
+        fragments.append(("", f"    From: {terminal_line(example.from_address or '(unknown)')}\n"))
+        fragments.append(("", f"    Subject: {terminal_line(example.subject or '(no subject)')}\n"))
+    fragments.append(
+        (
+            "class:muted",
+            "\n Press h/l to browse examples, e to open, a to accept, or x to reject. "
+            "Acceptance adds only the deterministic Matcher.\n",
+        )
+    )
     return _fit(fragments, width)
 
 

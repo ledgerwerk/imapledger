@@ -194,8 +194,8 @@ def test_live_progress_batches_update_counters_and_keep_each_source_folder() -> 
     job = JobState("job-id", request)
     state = replace(initial_state(), jobs=(job,), workspace=Workspace.JOBS)
     rows = (
-        SimpleNamespace(source_folder="INBOX", error_code=None),
-        SimpleNamespace(source_folder="Archive", error_code="TimeoutError"),
+        JobResultRow("INBOX", 1, "moved", "newsletter", "JEV", "-", "move", "Archive", None, False, False),
+        JobResultRow("Archive", 2, "kept", None, "None", "-", "keep", None, "TimeoutError", False, False),
     )
     progress = (
         ("INBOX", SimpleNamespace(id="run-inbox", scanned_count=1)),
@@ -213,10 +213,18 @@ def test_live_progress_batches_update_counters_and_keep_each_source_folder() -> 
 
     assert [row.source_folder for row in updated.jobs[0].rows] == ["INBOX", "Archive"]
     assert [folder for folder, _run in updated.jobs[0].progress] == ["INBOX", "Archive"]
+    assert updated.jobs[0].processed_count == 2
+    assert updated.jobs[0].matched_count == 1
+    assert updated.jobs[0].moved_count == 1
+    assert updated.jobs[0].deleted_count == 0
+    assert updated.jobs[0].kept_count == 1
+    assert updated.jobs[0].error_count == 1
 
 
 def test_live_job_follow_pauses_on_manual_scroll_and_resumes_at_new_tail() -> None:
-    rows = tuple(SimpleNamespace(error_code=None) for _ in range(25))
+    rows = tuple(
+        JobResultRow("INBOX", uid, "kept", None, "None", "-", "keep", None, None, False, False) for uid in range(1, 26)
+    )
     job = JobState("job-id", SimpleNamespace(folders=("INBOX",), apply=False), row_batches=(rows,))
     state = replace(
         initial_state(),
@@ -227,7 +235,14 @@ def test_live_job_follow_pauses_on_manual_scroll_and_resumes_at_new_tail() -> No
     )
     assert action_for_key("G", state).id == "jobs.follow"
 
-    batch = JobProgressBatch("job-id", tuple(SimpleNamespace(error_code=None) for _ in range(2)), ())
+    batch = JobProgressBatch(
+        "job-id",
+        tuple(
+            JobResultRow("INBOX", uid, "kept", None, "None", "-", "keep", None, None, False, False)
+            for uid in range(1, 3)
+        ),
+        (),
+    )
     event = EffectEvent("jobs.rule-run.progress", None, RequestToken(0), result=batch)
     following = reduce_event(state, event).state
     assert following.job_scroll == 0
@@ -237,7 +252,14 @@ def test_live_job_follow_pauses_on_manual_scroll_and_resumes_at_new_tail() -> No
     assert paused.job_scroll == 6
     assert not paused.job_follow_tail
 
-    more = JobProgressBatch("job-id", tuple(SimpleNamespace(error_code=None) for _ in range(3)), ())
+    more = JobProgressBatch(
+        "job-id",
+        tuple(
+            JobResultRow("INBOX", uid, "kept", None, "None", "-", "keep", None, None, False, False)
+            for uid in range(26, 29)
+        ),
+        (),
+    )
     paused = reduce_event(paused, replace(event, result=more)).state
     assert paused.job_scroll == 6
     assert paused.job_new_rows_while_paused == 3
@@ -267,7 +289,15 @@ def test_live_jobs_use_terminal_height_and_show_request_progress() -> None:
         rule_scope=None,
         sort="oldest",
     )
-    job = JobState("job-id", request, progress=(("INBOX", progress), ("Archive", progress)), row_batches=(rows,))
+    job = JobState(
+        "job-id",
+        request,
+        progress=(("INBOX", progress), ("Archive", progress)),
+        row_batches=(rows,),
+        processed_count=100,
+        matched_count=12,
+        moved_count=3,
+    )
     state = replace(
         initial_state(),
         workspace=Workspace.JOBS,
@@ -285,9 +315,40 @@ def test_live_jobs_use_terminal_height_and_show_request_progress() -> None:
     assert "PREVIEW" in tall
     assert "INBOX, Archive" in tall
     assert "1000 per folder" in tall
-    assert "200 scanned / max 1000 per folder" in tall
-    assert "24 matched" in tall and "6 moved" in tall
+    assert "100 / max 2000 processed" in tall
+    assert "12 matched" in tall and "3 moved" in tall
     assert "LIVE · following newest results" in tall
+
+
+def test_job_detail_separates_current_counters_from_saved_run_totals() -> None:
+    durable = SimpleNamespace(
+        status="active",
+        scanned_count=2889,
+        match_count=2500,
+        moved_count=2400,
+        error_count=31,
+    )
+    job = JobState(
+        "job-id",
+        SimpleNamespace(folders=("INBOX.Junk",), apply=False, limit=1000, sort="oldest"),
+        progress=(("INBOX.Junk", durable),),
+        processed_count=742,
+        matched_count=621,
+        moved_count=603,
+        error_count=5,
+    )
+    state = replace(
+        initial_state(),
+        workspace=Workspace.JOBS,
+        jobs_view="detail",
+        jobs=(job,),
+    )
+
+    rendered = "".join(text for _style, text in jobs_rows(state, width=120, height=40))
+
+    assert "Progress: 742 / 1000 processed · 621 matched · 603 moved · 5 errors" in rendered
+    assert "Saved run · INBOX.Junk: active · scanned total 2889 · matched total 2500" in rendered
+    assert "2889 scanned / max 1000" not in rendered
 
 
 def test_live_job_retention_is_bounded_and_reported() -> None:
@@ -322,6 +383,43 @@ def test_live_job_retention_is_bounded_and_reported() -> None:
     assert "Use the saved run after completion" in rendered
     assert "UID 5005" in rendered
     assert rendered.count("UID ") < LIVE_RESULT_RETENTION
+
+
+def test_invocation_counters_survive_retention_across_streamed_batches() -> None:
+    rows = tuple(
+        JobResultRow(
+            "INBOX",
+            uid,
+            ("moved", "deleted", "kept", "already_there", "no_match")[(uid - 1) % 5],
+            "newsletter" if uid % 2 else None,
+            "JEV",
+            "-",
+            "keep",
+            None,
+            "TimeoutError" if uid % 997 == 1 else None,
+            False,
+            False,
+        )
+        for uid in range(1, 10_001)
+    )
+    job = JobState("job-id", SimpleNamespace(folders=("INBOX",), apply=False))
+    state = replace(initial_state(), workspace=Workspace.JOBS, jobs=(job,))
+
+    for start in range(0, len(rows), JOB_STREAM_BATCH_ROWS):
+        batch = JobProgressBatch("job-id", rows[start : start + JOB_STREAM_BATCH_ROWS], ())
+        event = EffectEvent("jobs.rule-run.progress", None, RequestToken(0), result=batch)
+        state = reduce_event(state, event).state
+
+    result = state.jobs[0]
+    assert result.processed_count == 10_000
+    assert result.matched_count == 5_000
+    assert result.moved_count == 2_000
+    assert result.deleted_count == 2_000
+    assert result.kept_count == 4_000
+    assert result.error_count == 11
+    assert result.row_count == LIVE_RESULT_RETENTION
+    assert result.row_count_dropped == 5_000
+    assert result.rows_slice(0, 1)[0].uid == 5_001
 
 
 def test_stop_requests_are_cooperative_and_persist_in_job_state() -> None:
@@ -404,6 +502,77 @@ def test_rule_run_completion_reports_message_selection_statistics() -> None:
 
     assert completed.state.status == ("Rule run completed: INBOX; processed=8 discovered=15 skipped_history=7")
     assert completed.effects == ()
+
+
+def test_discovery_completion_stores_and_renders_job_telemetry() -> None:
+    request = SimpleNamespace(
+        folders=("INBOX",),
+        apply=False,
+        purpose="discover",
+        limit=5000,
+        sort="oldest",
+        rule_scope=None,
+    )
+    report = SimpleNamespace(
+        run=object(),
+        stopped_on_ambiguous_move=False,
+        stopped_by_user=False,
+        processed_count=6,
+        discovered_count=8,
+        skipped_history_count=2,
+        discovery_candidate_groups=4,
+        discovery_repeated_groups=3,
+        discovery_conflicts=1,
+        discovery_checks=2,
+        discovery_suggestions=2,
+        discovery_deferred=1,
+        discovery_proposal_ids=("sha256:" + "a" * 64, "sha256:" + "b" * 64),
+    )
+    result = SimpleNamespace(results=(("INBOX", SimpleNamespace(report=report)),))
+    job = JobState("discovery-job", request, status="running").with_result_batch(
+        (
+            JobResultRow("INBOX", 1, "kept", "newsletter", "JEV", "-", "-", None, None, False, False),
+            JobResultRow("INBOX", 2, "kept", "newsletter", "Matcher", "manual", "-", None, None, False, False),
+            JobResultRow("INBOX", 3, "kept", None, "None", "-", "-", None, None, False, False),
+        )
+    )
+    state = replace(
+        initial_state(),
+        jobs=(job,),
+        workspace=Workspace.JOBS,
+        jobs_view="detail",
+    )
+    active_detail = "".join(text for _style, text in jobs_rows(state, width=120, height=30))
+    assert "Classification: 1 JEV · 1 Matcher · 1 no match" in active_detail
+    assert "Discovery:" not in active_detail
+    event = EffectEvent(
+        "jobs.rule-run.execute",
+        None,
+        RequestToken(session_generation=state.session_generation),
+        result=RuleRunExecutionOutcome(job.id, result),
+    )
+
+    completed = reduce_event(state, event)
+    job_state = completed.state.jobs[0]
+
+    assert job_state.discovery_candidate_groups == 4
+    assert job_state.jev_classification_count == 1
+    assert job_state.matcher_classification_count == 1
+    assert job_state.no_match_count == 1
+    assert job_state.discovery_repeated_groups == 3
+    assert job_state.discovery_conflicts == 1
+    assert job_state.discovery_checks == 2
+    assert job_state.discovery_suggestions == 2
+    assert job_state.discovery_deferred == 1
+    assert job_state.discovery_proposal_ids == report.discovery_proposal_ids
+    assert completed.state.status.startswith("Matcher discovery completed: INBOX;")
+    detail = "".join(text for _style, text in jobs_rows(completed.state, width=120, height=30))
+    assert "Mode: DISCOVER" in detail
+    assert "Classification: 1 JEV · 1 Matcher · 1 no match" in detail
+    assert "2 JEV checks · 2 suggestions · 1 deferred · 1 conflicts" in detail
+    assert report.discovery_proposal_ids[0][:16] in detail
+    listing = "".join(text for _style, text in jobs_rows(replace(completed.state, jobs_view="list"), width=120))
+    assert "discover" in listing
 
 
 def _apply_job_fixture(*, apply: bool = True, rule_scope: str | None = "move-to-trash"):

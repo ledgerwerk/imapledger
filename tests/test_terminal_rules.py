@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from types import SimpleNamespace
 
+from postlatch.learning_store import DiscoveryEvidenceRecord, DiscoverySuggestionRecord
 from postlatch.routing_actions import RuleAction
 from postlatch.routing_models import (
     MatcherOrigin,
@@ -16,8 +17,13 @@ from postlatch.rules import RuleMatch
 from postlatch.terminal.actions import action_for_key
 from postlatch.terminal.app import TerminalRuntime
 from postlatch.terminal.components.confirm import confirm_fragments
+from postlatch.terminal.components.rules_view import rules_detail_rows
 from postlatch.terminal.effects import EffectEvent
 from postlatch.terminal.events import (
+    RuleDiscoveryReviewOutcome,
+    RuleDiscoveryReviewRequest,
+    RuleDiscoverySuggestionsOutcome,
+    RuleDiscoverySuggestionsRequest,
     RuleLearningOutcome,
     RuleLearningRequest,
     RuleMigrationApplyRequest,
@@ -26,6 +32,7 @@ from postlatch.terminal.events import (
     RuleTestOutcome,
     RuleTestRequest,
 )
+from postlatch.terminal.jobs import JobState
 from postlatch.terminal.reducer import reduce, reduce_event
 from postlatch.terminal.state import (
     ConfirmOverlay,
@@ -76,12 +83,242 @@ def _rules_state(*, rules: RuleSet | None = None, view: str = "list") -> Workben
     )
 
 
+def _discovery_suggestion(proposal_id: str = "proposal-a") -> DiscoverySuggestionRecord:
+    return DiscoverySuggestionRecord(
+        proposal_id=proposal_id,
+        account_key="account-hash",
+        rule_id="primary",
+        target_action="keep",
+        classification_fingerprint="classification-fingerprint",
+        candidate_fingerprint="candidate-fingerprint",
+        candidate={"from_address": "alice@example.org"},
+        support_count=3,
+        sample_match_count=4,
+        candidate_confidence=0.93,
+        safe_probability=0.96,
+        exclusive_probability=0.91,
+        status="review",
+        model="model-v1",
+        request_id="request-1",
+        created_at="2026-01-01T00:00:00Z",
+        last_seen_at="2026-01-01T00:00:00Z",
+        evidence=(
+            DiscoveryEvidenceRecord("INBOX", 42, 17, "primary", 0.94, "alice@example.org", "Quarterly update"),
+            DiscoveryEvidenceRecord("INBOX", 42, 18, "primary", 0.92, "alice@example.org", "Monthly update"),
+        ),
+    )
+
+
 class _RulesReceiver:
     def __init__(self) -> None:
         self.rules = None
 
     def set_rules(self, rules: RuleSet) -> None:
         self.rules = rules
+
+
+def _suggestion_detail_state(suggestion: DiscoverySuggestionRecord) -> WorkbenchState:
+    queue = replace(
+        _rules_state(),
+        rules_view="suggestions",
+        discovery_suggestions=(suggestion,),
+        discovery_suggestion_rule_filter=suggestion.rule_id,
+    )
+    return reduce(queue, "rules.suggestion.select").state
+
+
+def test_discovery_suggestion_queue_loads_rule_scoped_records_and_renders_details() -> None:
+    state = _rules_state()
+    assert action_for_key("s", state).id == "rules.discovery-suggestions-for-rule"
+    started = reduce(state, "rules.discovery-suggestions-for-rule")
+    request = started.effects[0].payload
+    assert isinstance(request, RuleDiscoverySuggestionsRequest)
+    assert request.rule_id == "primary"
+
+    suggestion = _discovery_suggestion()
+    event = EffectEvent(
+        "rules.discovery.suggestions",
+        request,
+        started.effects[0].token,
+        RuleDiscoverySuggestionsOutcome("primary", (suggestion,)),
+    )
+    loaded = reduce_event(started.state, event)
+
+    assert loaded.state.rules_view == "suggestions"
+    assert loaded.state.discovery_suggestions == (suggestion,)
+    queue = "".join(text for _style, text in rules_detail_rows(loaded.state, width=100))
+    assert "1 pending" in queue and "primary" in queue
+    assert "alice@example.org" in queue
+
+    detail_state = reduce(loaded.state, "rules.suggestion.select").state
+    detail = "".join(text for _style, text in rules_detail_rows(detail_state, width=120))
+    assert "Proposal ID: proposal-a" in detail
+    assert "Support: 3 messages · 4 sample matches" in detail
+    assert "Quarterly update" in detail
+    assert "Monthly update" in detail
+
+
+def test_discovery_suggestion_accept_and_reject_are_explicit_review_actions() -> None:
+    suggestion = _discovery_suggestion()
+    detail_state = _suggestion_detail_state(suggestion)
+    accepted = reduce(detail_state, "rules.suggestion.accept")
+    request = accepted.effects[0].payload
+    assert isinstance(request, RuleDiscoveryReviewRequest)
+    assert request.operation == "accept"
+    matcher = RuleMatcher(
+        "discovered-alice",
+        True,
+        MatcherOrigin.LEARNED,
+        RuleMatch(from_address="alice@example.org"),
+        "sha256:" + "a" * 64,
+    )
+    updated_rules = RuleSet((replace(_rule(), matchers=(matcher,)),))
+    accepted_event = EffectEvent(
+        "rules.discovery.accept",
+        request,
+        accepted.effects[0].token,
+        RuleDiscoveryReviewOutcome("accept", suggestion.proposal_id, updated_rules, "Matcher accepted."),
+    )
+    completed_accept = reduce_event(accepted.state, accepted_event)
+    assert completed_accept.state.routing_rules is updated_rules
+    assert completed_accept.state.rules_generation == detail_state.rules_generation + 1
+    assert completed_accept.state.discovery_suggestions == ()
+    assert completed_accept.state.rules_view == "suggestions"
+    assert completed_accept.state.routing_rules.rules[0].matchers[0].origin is MatcherOrigin.LEARNED
+
+    rejected = reduce(detail_state, "rules.suggestion.reject")
+    reject_request = rejected.effects[0].payload
+    assert reject_request.operation == "reject"
+    rejected_event = EffectEvent(
+        "rules.discovery.reject",
+        reject_request,
+        rejected.effects[0].token,
+        RuleDiscoveryReviewOutcome("reject", suggestion.proposal_id, None, "Suggestion rejected and suppressed."),
+    )
+    completed_reject = reduce_event(rejected.state, rejected_event)
+    assert completed_reject.state.routing_rules is detail_state.routing_rules
+    assert completed_reject.state.discovery_suggestions == ()
+    assert completed_reject.state.status == "Suggestion rejected and suppressed."
+
+
+def test_discovery_example_open_returns_to_the_selected_suggestion() -> None:
+    suggestion = _discovery_suggestion()
+    detail_state = replace(
+        _suggestion_detail_state(suggestion),
+        connection_status="CONNECTED",
+        account_key="account-hash",
+    )
+    selected_example = reduce(detail_state, "rules.suggestion.example.next")
+    assert action_for_key("l", detail_state).id == "rules.suggestion.example.next"
+    assert action_for_key("h", detail_state).id == "rules.suggestion.example.previous"
+    assert action_for_key("e", detail_state).id == "rules.suggestion.example.open"
+    assert action_for_key("a", detail_state).id == "rules.suggestion.accept"
+    assert action_for_key("x", detail_state).id == "rules.suggestion.reject"
+    assert selected_example.state.discovery_example_index == 1
+
+    opened = reduce(selected_example.state, "rules.suggestion.example.open")
+    ref = opened.state.opened_message
+    assert opened.effects[0].kind == "mail.get_message"
+    assert ref == MessageRef("account-hash", "INBOX", 42, 18)
+    detail = SimpleNamespace(folder="INBOX", uidvalidity=42, item=SimpleNamespace(uid=18, message=object()))
+    loaded = reduce_event(
+        opened.state,
+        EffectEvent("mail.get_message", ref, opened.effects[0].token, detail),
+    )
+    returned = reduce(loaded.state, "global.close")
+    assert returned.state.workspace is Workspace.RULES
+    assert returned.state.rules_view == "suggestion-detail"
+    assert returned.state.discovery_example_index == 1
+    assert returned.state.opened_message is None
+    assert returned.state.discovery_suggestion_return_state is None
+
+
+def test_completed_discovery_job_jumps_to_pending_suggestion_queue() -> None:
+    job = JobState(
+        "discovery-job",
+        SimpleNamespace(folders=("INBOX",), purpose="discover", apply=False),
+        discovery_proposal_ids=("proposal-a",),
+    )
+    state = replace(_rules_state(), workspace=Workspace.JOBS, jobs=(job,), jobs_view="detail")
+    assert action_for_key("S", state).id == "jobs.discovery-suggestions"
+
+    jump = reduce(state, "jobs.discovery-suggestions")
+
+    assert jump.state.workspace is Workspace.RULES
+    assert jump.state.rules_view == "suggestions"
+    assert jump.effects[0].kind == "rules.discovery.suggestions"
+    assert jump.effects[0].payload.rule_id is None
+
+
+def test_terminal_discovery_review_effect_reads_and_accepts_persisted_suggestions(tmp_path, monkeypatch) -> None:
+    import hashlib
+    import json
+
+    from postlatch.learning_store import LearningStore
+    from postlatch.routing_config import write_routing_rules
+    from postlatch.routing_models import LearningMode
+    from postlatch.routing_rule_service import RoutingRuleService
+    from postlatch.terminal.effects import Effect
+
+    target = replace(_rule(), learning=LearningMode.AUTO)
+    rules = RuleSet((target,))
+    rules_path = tmp_path / "rules.toml"
+    write_routing_rules(rules, rules_path)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    store = LearningStore()
+    candidate = RuleMatch(from_address="alice@example.org")
+    fingerprint = (
+        "sha256:"
+        + hashlib.sha256(
+            json.dumps(candidate.as_dict(), sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+    )
+    suggestion = store.record_discovery_suggestion(
+        account_key="default",
+        rule_id=target.id,
+        target_action=target.action.value,
+        classification_fingerprint=target.classification_fingerprint(),
+        candidate_fingerprint=fingerprint,
+        candidate=candidate.as_dict(),
+        support_count=3,
+        sample_match_count=3,
+        candidate_confidence=0.93,
+        safe_probability=0.96,
+        exclusive_probability=0.91,
+        evidence=(
+            {
+                "source_folder": "INBOX",
+                "uidvalidity": 42,
+                "uid": 17,
+                "jev_rule_id": target.id,
+                "semantic_confidence": 0.94,
+                "from_address": "alice@example.org",
+                "subject": "Quarterly update",
+            },
+        ),
+    )
+    runtime = TerminalRuntime.__new__(TerminalRuntime)
+    runtime.session = SimpleNamespace(
+        routing_rule_service=RoutingRuleService(rules_path),
+        settings=None,
+        routing_rules=rules,
+        analysis_service=None,
+        action_service=None,
+    )
+
+    listed = runtime._execute_rules_effect(
+        Effect("rules.discovery.suggestions", RuleDiscoverySuggestionsRequest("primary"))
+    )
+    assert isinstance(listed, RuleDiscoverySuggestionsOutcome)
+    assert listed.suggestions[0].proposal_id == suggestion.proposal_id
+
+    accepted = runtime._execute_rules_effect(
+        Effect("rules.discovery.accept", RuleDiscoveryReviewRequest("accept", suggestion.proposal_id))
+    )
+    assert isinstance(accepted, RuleDiscoveryReviewOutcome)
+    assert accepted.rules.rules[0].matchers[0].match == candidate
+    assert accepted.rules.rules[0].matchers[0].origin is MatcherOrigin.LEARNED
+    assert runtime.session.routing_rules is accepted.rules
 
 
 def test_saved_rules_are_synchronized_with_live_mail_services() -> None:

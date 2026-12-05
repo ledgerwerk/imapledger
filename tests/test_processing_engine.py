@@ -28,6 +28,7 @@ from postlatch.routing_models import (
     RuleSet,
     RuleType,
 )
+from postlatch.rule_candidates import build_rule_candidates
 from postlatch.rules import RuleMatch
 
 
@@ -149,6 +150,45 @@ class _FakeLearningJev:
         return BundleResult(answers, model="matcher-model", usage={}, raw={}, request_id="bundle-request")
 
 
+class _FakeDiscoveryJev(_FakeLearningJev):
+    def evaluate(self, decision: object, *, state: dict[str, object]) -> BundleResult:
+        if getattr(decision, "name", None) != "discover-rule-matcher":
+            return super().evaluate(decision, state=state)
+        self.calls += 1
+        self.states.append(state)
+        assert isinstance(decision, BundleDecision)
+        choice = decision.questions["candidate"]
+        assert isinstance(choice, ChoiceDecision)
+        probabilities = {option: 0.0 for option in choice.options}
+        probabilities[self.selected] = 0.99
+        answers = {
+            "candidate": ChoiceResult(
+                value=self.selected,
+                confidence=0.99,
+                probabilities=probabilities,
+                model="discovery-choice-model",
+                usage={},
+                raw={},
+                request_id="discovery-choice-request",
+            ),
+            "safe_to_generalize": NoulResult(
+                value=0.99,
+                model="discovery-safety-model",
+                usage={},
+                raw={},
+                request_id="discovery-safety-request",
+            ),
+            "exclusive_to_target": NoulResult(
+                value=0.99,
+                model="discovery-exclusive-model",
+                usage={},
+                raw={},
+                request_id="discovery-exclusive-request",
+            ),
+        }
+        return BundleResult(answers, model="discovery-model", usage={}, raw={}, request_id="discovery-request")
+
+
 class _FakeMailbox:
     def __init__(self, uids: tuple[int, ...], *, writable: bool, destinations: tuple[str, ...] = ()) -> None:
         self.folder = "INBOX"
@@ -246,6 +286,13 @@ def _engine(monkeypatch, tmp_path, rules: RuleSet) -> tuple[ProcessingEngine, Pr
     store = ProgressStore(tmp_path / "progress.sqlite3")
     engine = ProcessingEngine(settings=_settings(), rules=rules, progress_store=store)
     return engine, store
+
+
+def test_discovery_processing_is_read_only(monkeypatch, tmp_path) -> None:
+    engine, _store = _engine(monkeypatch, tmp_path, _rules())
+
+    with pytest.raises(ValueError, match="Matcher discovery is read-only"):
+        engine.run(None, apply=True, purpose="discover")
 
 
 def _history_check(
@@ -699,6 +746,93 @@ def _learning_engine(monkeypatch, tmp_path, rules: RuleSet, jev: _FakeLearningJe
     return engine, store
 
 
+def test_discovery_persists_review_only_and_never_auto_merges_under_auto_learning(tmp_path, monkeypatch) -> None:
+    rules = _learning_rules()
+    rules_path = tmp_path / "rules.toml"
+    write_routing_rules(rules, rules_path)
+    original_rules = rules_path.read_bytes()
+    message = MailMessage(
+        uid=1,
+        subject="subject",
+        sender="sender@example.org",
+        recipients=(),
+        date="",
+        body="secret body",
+        from_address="sender@example.org",
+    )
+    candidate = next(item for item in build_rule_candidates(message) if item.id == "from_address_exact")
+    jev = _FakeDiscoveryJev(candidate.fingerprint)
+    engine, _ = _learning_engine(monkeypatch, tmp_path, rules, jev, rules_path)
+
+    report = engine.run(
+        _FakeMailbox((1, 2), writable=False),
+        apply=False,
+        purpose="discover",
+        message_selection="all",
+        sort_direction="oldest",
+    )
+
+    assert jev.calls == 1
+    assert report.jev_classifications == 2
+    assert report.learning_calls == 0
+    assert report.new_matchers == 0
+    assert report.discovery_candidate_groups == 1
+    assert report.discovery_repeated_groups == 1
+    assert report.discovery_checks == 1
+    assert report.discovery_suggestions == 1
+    assert report.discovery_deferred == 0
+    assert len(report.discovery_proposal_ids) == 1
+    assert rules_path.read_bytes() == original_rules
+
+    store = LearningStore(tmp_path / "learning.sqlite3")
+    suggestion = store.get_discovery_suggestion(
+        account_key=engine.account_key,
+        proposal_id=report.discovery_proposal_ids[0],
+    )
+    assert suggestion is not None
+    assert suggestion.status == "review"
+    assert suggestion.target_action == "move"
+    assert len(suggestion.evidence) == 2
+    assert "secret body" not in repr(suggestion.evidence)
+    assert "secret body" not in repr(jev.states)
+    assert store.history(account_key=engine.account_key) == ()
+
+
+def test_discovery_check_budget_defers_groups_without_jev(tmp_path, monkeypatch) -> None:
+    base_rules = _learning_rules()
+    rules = replace(
+        base_rules,
+        learning_policy=replace(base_rules.learning_policy, max_discovery_checks_per_run=0),
+    )
+    rules_path = tmp_path / "rules.toml"
+    write_routing_rules(rules, rules_path)
+    message = MailMessage(
+        uid=1,
+        subject="subject",
+        sender="sender@example.org",
+        recipients=(),
+        date="",
+        body="body",
+        from_address="sender@example.org",
+    )
+    candidate = next(item for item in build_rule_candidates(message) if item.id == "from_address_exact")
+    jev = _FakeDiscoveryJev(candidate.fingerprint)
+    engine, _ = _learning_engine(monkeypatch, tmp_path, rules, jev, rules_path)
+
+    report = engine.run(
+        _FakeMailbox((1, 2), writable=False),
+        apply=False,
+        purpose="discover",
+        message_selection="all",
+        sort_direction="oldest",
+    )
+
+    assert jev.calls == 0
+    assert report.discovery_checks == 0
+    assert report.discovery_suggestions == 0
+    assert report.discovery_deferred == 1
+
+
 def test_processing_defers_auto_matcher_merge_until_batch_completion(tmp_path, monkeypatch) -> None:
     rules = _learning_rules()
     rules_path = tmp_path / "rules.toml"
@@ -802,6 +936,74 @@ def test_learned_matcher_resolves_later_message_without_jev(tmp_path, monkeypatc
     assert second_report.matcher_classifications == 1
     assert second_report.jev_avoided == 1
     assert second_report.learning_calls == 0
+
+
+def test_accepted_discovery_matcher_routes_without_constructing_jev(tmp_path, monkeypatch) -> None:
+    from postlatch.application.rules import MatcherDiscoveryReviewOperation
+    from postlatch.routing_rule_service import RoutingRuleService
+
+    rules = _learning_rules()
+    rules_path = tmp_path / "rules.toml"
+    write_routing_rules(rules, rules_path)
+    original_rules = rules_path.read_bytes()
+    learning_store = LearningStore(tmp_path / "learning.sqlite3")
+    sample = _FakeMailbox((1,), writable=False).fetch_items((1,), high_watermark_uid=1)[0].message
+    candidate = next(item for item in build_rule_candidates(sample) if item.id == "from_address_exact")
+    jev = _FakeDiscoveryJev(candidate.fingerprint)
+    discovery_engine, _progress_store = _learning_engine(monkeypatch, tmp_path, rules, jev, rules_path)
+
+    discovery_report = discovery_engine.run(
+        _FakeMailbox((1, 2), writable=False),
+        apply=False,
+        sort_direction="oldest",
+        purpose="discover",
+        message_selection="all",
+    )
+
+    assert rules_path.read_bytes() == original_rules
+    assert len(discovery_report.discovery_proposal_ids) == 1
+    suggestion = learning_store.get_discovery_suggestion(
+        account_key=discovery_engine.account_key,
+        proposal_id=discovery_report.discovery_proposal_ids[0],
+    )
+    assert suggestion is not None and suggestion.status == "review"
+
+    review = MatcherDiscoveryReviewOperation(
+        RoutingRuleService(rules_path),
+        account_key=discovery_engine.account_key,
+        learning_store=learning_store,
+    )
+    accepted = review.accept(suggestion.proposal_id)
+    assert accepted.rules.rules[0].matchers[0].origin is MatcherOrigin.LEARNED
+    assert accepted.rules.rules[0].matchers[0].match == candidate.match
+    assert not accepted.rules.rules[0].matchers[0].is_stale(accepted.rules.rules[0], accepted.rules.default_match_at)
+    accepted_rules_file = rules_path.read_bytes()
+
+    def unexpected_jev():
+        raise AssertionError("accepted discovery Matcher must bypass JEV construction")
+
+    monkeypatch.setattr("postlatch.processing_engine.SemanticRoutingEvaluator", SemanticRoutingEvaluator)
+    monkeypatch.setattr("postlatch.routing_evaluator.new_decision_engine", unexpected_jev)
+    routing_engine = ProcessingEngine(
+        settings=_settings(),
+        rules=accepted.rules,
+        progress_store=ProgressStore(tmp_path / "route-progress.sqlite3"),
+        learning_store=learning_store,
+        rules_path=rules_path,
+        learning_jev_factory=unexpected_jev,
+    )
+    routed = routing_engine.run(
+        _FakeMailbox((3,), writable=False),
+        apply=False,
+        sort_direction="oldest",
+        message_selection="all",
+    )
+
+    assert routed.processed_count == 1, routed
+    assert routed.matcher_classifications == 1
+    assert routed.jev_avoided == 1
+    assert routed.learning_calls == 0
+    assert rules_path.read_bytes() == accepted_rules_file
 
 
 def test_rejected_candidate_cache_skips_repeat_learning_but_not_classification(tmp_path, monkeypatch) -> None:

@@ -58,6 +58,8 @@ min_safe_probability = 0.95
 min_exclusive_probability = 0.95
 max_learning_calls_per_run = 20
 
+discovery_min_support = 2
+max_discovery_checks_per_run = 20
 [rules.evidence]
 trusted_authserv_ids = ["mx.example.org"]
 trusted_provider_headers = ["X-Verified-Junk"]
@@ -129,6 +131,16 @@ During a rule run, `review` records candidate proposals for inspection. `auto` m
 
 Manual learning with the TUI `l` workflow or `rule learn` is separate from background learning and remains available when a Rule's learning mode is `off`. It can target semantic or JEV-backed recipe Rules, including Spam. Manual proposals use the configured candidate-confidence, generalization-safety, and exclusivity thresholds. Competitors are enabled JEV-backed Rules with source scopes overlapping the target Rule's future scope, even when they do not apply to the example folder. CLI and TUI previews show competing-Rule exclusivity. The CLI asks before saving unless `--preview` is used (which does not save) or `--yes` is supplied. The example message can be outside the target Rule's source scope. Learning only updates the Rule's deterministic Matcher configuration; it does not move or delete the example. Review proposals require explicit human acceptance, and header-only and DELETE Rules are not learnable.
 The local learning cache and history database defaults to `$XDG_STATE_HOME/postlatch/learning.sqlite3`, or `~/.local/state/postlatch/learning.sqlite3`. Removing a learned Matcher with `--suppress` prevents that candidate from being proposed again. Use `rule learning` to inspect history and `--clear-suppression` to reverse that choice.
+
+## Discover deterministic Matchers
+
+In the Rules workbench, start `X` and choose **Discover Matchers**. Discovery uses the ordinary JEV classification path, groups repeated classifications, and checks a bounded number of deterministic candidate groups. The default minimum support is two messages, and `max_discovery_checks_per_run` defaults to 20 group-level JEV checks. The run form offers bounded per-folder message limits of 5,000 and 10,000.
+
+Discovery is read-only with respect to mailbox actions and `rules.toml`. It never adds a Matcher automatically, including when a Rule uses `learning = "auto"`. It records the run's progress checks and pending proposals in the local learning database at `$XDG_STATE_HOME/postlatch/learning.sqlite3` (or `~/.local/state/postlatch/learning.sqlite3`). Stored examples contain folder/UID references, sender, subject, and bounded classification metadata, never message bodies.
+
+Review pending proposals from Jobs with `S`, from the Rules workbench with `S` for all Rules, or with `s` for the selected Rule. Use `j`/`k` to select a proposal and Enter to inspect its deterministic condition, confidence, support, and metadata-only examples. Use `h`/`l` to choose an example and `e` to open that message read-only. Press `a` to accept or `x` to reject and suppress the identical candidate. Opening an example does not route it.
+
+Acceptance revalidates the current Rule fingerprint and action, Matcher eligibility, priority conflicts, and duplicates before adding a learned Matcher to `rules.toml`. Rejection suppresses the same candidate from future learning and discovery. An accepted Matcher is checked before JEV and can avoid later semantic calls; it becomes stale if the classification definition changes. Background `review`/`auto` learning remains a separate processing behavior. Only explicit acceptance of a persisted discovery suggestion writes its Matcher to the rules file.
 
 ## Preview, apply, and deletion safety
 

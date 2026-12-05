@@ -49,7 +49,22 @@ class JobState:
     progress: tuple[tuple[str, object], ...] = ()
     row_batches: tuple[tuple[JobResultRow, ...], ...] = ()
     row_count_dropped: int = 0
-    live_error_count: int = 0
+    processed_count: int = 0
+    matched_count: int = 0
+    moved_count: int = 0
+    deleted_count: int = 0
+    kept_count: int = 0
+    error_count: int = 0
+    jev_classification_count: int = 0
+    matcher_classification_count: int = 0
+    no_match_count: int = 0
+    discovery_candidate_groups: int = 0
+    discovery_repeated_groups: int = 0
+    discovery_conflicts: int = 0
+    discovery_checks: int = 0
+    discovery_suggestions: int = 0
+    discovery_deferred: int = 0
+    discovery_proposal_ids: tuple[str, ...] = ()
     error_title: str | None = None
     error_detail: str | None = None
     cancel_event: Event = field(default_factory=Event, repr=False, compare=False)
@@ -87,6 +102,21 @@ class JobState:
             row_batches=batches,
             row_count_dropped=self.row_count_dropped + dropped,
         )
+
+    def with_result_batch(self, rows: tuple[JobResultRow, ...]) -> JobState:
+        return replace(
+            self,
+            processed_count=self.processed_count + len(rows),
+            matched_count=self.matched_count + sum(row.rule_id is not None for row in rows),
+            jev_classification_count=self.jev_classification_count + sum(row.method == "JEV" for row in rows),
+            matcher_classification_count=self.matcher_classification_count
+            + sum(row.method == "Matcher" for row in rows),
+            no_match_count=self.no_match_count + sum(row.method == "None" for row in rows),
+            moved_count=self.moved_count + sum(row.outcome == "moved" for row in rows),
+            deleted_count=self.deleted_count + sum(row.outcome == "deleted" for row in rows),
+            kept_count=self.kept_count + sum(row.outcome in {"kept", "already_there"} for row in rows),
+            error_count=self.error_count + sum(bool(row.error_code) for row in rows),
+        ).append_rows(rows)
 
     def rows_slice(self, start: int, count: int) -> tuple[JobResultRow, ...]:
         selected = []

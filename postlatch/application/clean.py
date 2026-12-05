@@ -7,7 +7,13 @@ from pathlib import Path
 from ..config import Settings
 from ..learning_store import default_learning_path
 from ..mailbox import MailboxError, ProcessingMailbox
-from ..processing_engine import MessageSelection, ProcessedMessage, ProcessingEngine, ProcessingReport
+from ..processing_engine import (
+    MessageSelection,
+    ProcessedMessage,
+    ProcessingEngine,
+    ProcessingReport,
+    RuleRunPurpose,
+)
 from ..progress_store import ProgressRun, ProgressStore, SortDirection, default_progress_path
 from ..routing_actions import RuleAction
 from ..routing_models import RoutingModelError, RuleSet
@@ -26,6 +32,7 @@ class CleanRequest:
     learning_db: Path = field(default_factory=default_learning_path)
     allow_delete: bool = False
     message_selection: MessageSelection = "continue"
+    purpose: RuleRunPurpose = "route"
 
     def __post_init__(self) -> None:
         if not isinstance(self.folder, str) or not self.folder.strip():
@@ -34,6 +41,10 @@ class CleanRequest:
             raise ValueError("source folder must not have leading or trailing whitespace")
         if not isinstance(self.apply, bool):
             raise ValueError("apply must be a boolean")
+        if self.purpose not in {"route", "discover"}:
+            raise ValueError(f"unsupported rule-run purpose: {self.purpose}")
+        if self.purpose == "discover" and self.apply:
+            raise ValueError("Matcher discovery is read-only")
         if not isinstance(self.allow_delete, bool):
             raise ValueError("allow_delete must be a boolean")
         if self.allow_delete and not self.apply:
@@ -162,6 +173,7 @@ class CleanOperation:
                     new_run=request.new_run,
                     retry_errors=request.retry_errors,
                     message_selection=request.message_selection,
+                    purpose=request.purpose,
                     on_result=on_result,
                     should_stop=should_stop,
                 )

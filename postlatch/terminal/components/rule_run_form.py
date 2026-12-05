@@ -43,7 +43,7 @@ def rule_run_form_fragments(
         return fragments
 
     selected_folders = ", ".join(terminal_line(folder) for folder in draft.folders) or "none selected"
-    limit = "Unlimited" if draft.limit is None else str(draft.limit)
+    limit = "Unlimited per folder" if draft.limit is None else f"{draft.limit} per folder"
     sort = "Oldest first" if draft.sort == "oldest" else "Newest first"
     scope = terminal_line(draft.rule_scope or "All enabled rules")
     message_selection = {
@@ -60,7 +60,18 @@ def rule_run_form_fragments(
         "errors": "error",
         "all": "all",
     }[draft.message_selection]
-    start_value = "Disabled · select source folders" if not draft.folders else f"Next {limit} {queue} messages"
+    if not draft.folders:
+        start_value = "Disabled · select source folders"
+    elif len(draft.folders) == 1:
+        start_value = (
+            f"All remaining {queue} messages" if draft.limit is None else f"Next {draft.limit} {queue} messages"
+        )
+    else:
+        start_value = (
+            f"All remaining {queue} messages per selected folder"
+            if draft.limit is None
+            else f"Up to {draft.limit} {queue} messages per selected folder"
+        )
     fields = (
         ("Source folders", f"{len(draft.folders)} selected · {selected_folders}"),
         ("Mode", "Apply" if draft.apply else "Preview"),

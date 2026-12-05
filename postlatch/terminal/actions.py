@@ -135,6 +135,15 @@ ACTION_SPECS = (
         "jobs.errors", ("e",), "Show errors", "Jobs", Workspace.JOBS, priority=10, views=frozenset({"list", "detail"})
     ),
     ActionSpec(
+        "jobs.discovery-suggestions",
+        ("S",),
+        "Review Matcher suggestions",
+        "Jobs",
+        Workspace.JOBS,
+        priority=10,
+        views=frozenset({"list", "detail"}),
+    ),
+    ActionSpec(
         "jobs.retry",
         ("r",),
         "Retry stored errors",
@@ -238,7 +247,7 @@ ACTION_SPECS = (
         "Rules",
         Workspace.RULES,
         priority=1,
-        views=frozenset({"list", "matchers", "recipes", "history"}),
+        views=frozenset({"list", "matchers", "recipes", "history", "suggestions"}),
     ),
     ActionSpec(
         "rules.previous",
@@ -247,7 +256,7 @@ ACTION_SPECS = (
         "Rules",
         Workspace.RULES,
         priority=1,
-        views=frozenset({"list", "matchers", "recipes", "history"}),
+        views=frozenset({"list", "matchers", "recipes", "history", "suggestions"}),
     ),
     ActionSpec(
         "rules.detail.down",
@@ -256,7 +265,9 @@ ACTION_SPECS = (
         "Rules",
         Workspace.RULES,
         priority=1,
-        views=frozenset({"detail-pane", "detail", "learning-preview", "migration", "test", "toml"}),
+        views=frozenset(
+            {"detail-pane", "detail", "learning-preview", "migration", "test", "toml", "suggestion-detail"},
+        ),
     ),
     ActionSpec(
         "rules.detail.up",
@@ -265,7 +276,9 @@ ACTION_SPECS = (
         "Rules",
         Workspace.RULES,
         priority=1,
-        views=frozenset({"detail-pane", "detail", "learning-preview", "migration", "test", "toml"}),
+        views=frozenset(
+            {"detail-pane", "detail", "learning-preview", "migration", "test", "toml", "suggestion-detail"},
+        ),
     ),
     ActionSpec(
         "rules.detail.page-down",
@@ -274,7 +287,9 @@ ACTION_SPECS = (
         "Rules",
         Workspace.RULES,
         priority=2,
-        views=frozenset({"detail-pane", "detail", "learning-preview", "migration", "test", "toml"}),
+        views=frozenset(
+            {"detail-pane", "detail", "learning-preview", "migration", "test", "toml", "suggestion-detail"},
+        ),
     ),
     ActionSpec(
         "rules.detail.page-up",
@@ -283,7 +298,9 @@ ACTION_SPECS = (
         "Rules",
         Workspace.RULES,
         priority=2,
-        views=frozenset({"detail-pane", "detail", "learning-preview", "migration", "test", "toml"}),
+        views=frozenset(
+            {"detail-pane", "detail", "learning-preview", "migration", "test", "toml", "suggestion-detail"},
+        ),
     ),
     ActionSpec(
         "rules.detail.top",
@@ -292,7 +309,9 @@ ACTION_SPECS = (
         "Rules",
         Workspace.RULES,
         priority=1,
-        views=frozenset({"detail-pane", "detail", "learning-preview", "migration", "test", "toml"}),
+        views=frozenset(
+            {"detail-pane", "detail", "learning-preview", "migration", "test", "toml", "suggestion-detail"},
+        ),
         key_sequences=(("g", "g"),),
     ),
     ActionSpec(
@@ -302,7 +321,9 @@ ACTION_SPECS = (
         "Rules",
         Workspace.RULES,
         priority=1,
-        views=frozenset({"detail-pane", "detail", "learning-preview", "migration", "test", "toml"}),
+        views=frozenset(
+            {"detail-pane", "detail", "learning-preview", "migration", "test", "toml", "suggestion-detail"},
+        ),
     ),
     ActionSpec(
         "rules.panel.next",
@@ -311,7 +332,7 @@ ACTION_SPECS = (
         "Navigation",
         Workspace.RULES,
         priority=5,
-        views=frozenset({"list", "matchers", "recipes", "history"}),
+        views=frozenset({"list", "matchers", "recipes", "history", "suggestions"}),
     ),
     ActionSpec(
         "rules.panel.previous",
@@ -351,6 +372,24 @@ ACTION_SPECS = (
         priority=10,
         views=frozenset({"list"}),
     ),
+    ActionSpec(
+        "rules.discovery-suggestions",
+        ("S",),
+        "Review all Matcher suggestions",
+        "Rules",
+        Workspace.RULES,
+        priority=10,
+        views=frozenset({"list", "detail", "matchers", "recipes", "history"}),
+    ),
+    ActionSpec(
+        "rules.discovery-suggestions-for-rule",
+        ("s",),
+        "Review suggestions for selected Rule",
+        "Rules",
+        Workspace.RULES,
+        priority=10,
+        views=frozenset({"list", "detail", "matchers"}),
+    ),
     ActionSpec("rules.test", ("t",), "Test rule", "Rules", Workspace.RULES, priority=10, views=frozenset({"list"})),
     ActionSpec(
         "rules.preview-toml",
@@ -384,13 +423,67 @@ ACTION_SPECS = (
         "rules.recipes", ("r",), "Browse recipes", "Rules", Workspace.RULES, priority=10, views=frozenset({"list"})
     ),
     ActionSpec(
+        "rules.suggestion.select",
+        ("enter",),
+        "Inspect selected suggestion",
+        "Matcher suggestions",
+        Workspace.RULES,
+        priority=1,
+        views=frozenset({"suggestions"}),
+    ),
+    ActionSpec(
         "rules.select",
         ("enter",),
         "Inspect or select",
         "Rules",
         Workspace.RULES,
         priority=1,
-        views=frozenset({"list", "recipes"}),
+        views=frozenset({"list", "recipes", "suggestions"}),
+    ),
+    ActionSpec(
+        "rules.suggestion.accept",
+        ("a",),
+        "Accept suggestion",
+        "Matcher suggestion",
+        Workspace.RULES,
+        priority=10,
+        views=frozenset({"suggestion-detail"}),
+    ),
+    ActionSpec(
+        "rules.suggestion.reject",
+        ("x",),
+        "Reject and suppress suggestion",
+        "Matcher suggestion",
+        Workspace.RULES,
+        priority=10,
+        views=frozenset({"suggestion-detail"}),
+    ),
+    ActionSpec(
+        "rules.suggestion.example.open",
+        ("e",),
+        "Open selected example",
+        "Matcher suggestion",
+        Workspace.RULES,
+        priority=10,
+        views=frozenset({"suggestion-detail"}),
+    ),
+    ActionSpec(
+        "rules.suggestion.example.previous",
+        ("h",),
+        "Previous suggestion example",
+        "Matcher suggestion",
+        Workspace.RULES,
+        priority=2,
+        views=frozenset({"suggestion-detail"}),
+    ),
+    ActionSpec(
+        "rules.suggestion.example.next",
+        ("l",),
+        "Next suggestion example",
+        "Matcher suggestion",
+        Workspace.RULES,
+        priority=2,
+        views=frozenset({"suggestion-detail"}),
     ),
     ActionSpec(
         "rules.matchers.new",
@@ -1283,6 +1376,7 @@ def _job_action_available(spec: ActionSpec, state: WorkbenchState) -> bool:
         "jobs.errors",
         "jobs.retry",
         "jobs.reset",
+        "jobs.discovery-suggestions",
         "jobs.page.next",
         "jobs.page.previous",
         "jobs.page.first",
@@ -1299,13 +1393,15 @@ def _job_action_available(spec: ActionSpec, state: WorkbenchState) -> bool:
             return offset > 0
         return offset < last_offset
     item = _selected_jobs_item(state)
+    if spec.id == "jobs.discovery-suggestions":
+        return isinstance(item, JobState) and bool(item.discovery_proposal_ids)
     if spec.id == "jobs.follow":
         return isinstance(item, JobState)
     if spec.id == "jobs.stop":
         return isinstance(item, JobState) and item.status == "running"
     if spec.id == "jobs.errors":
         if isinstance(item, JobState):
-            return bool(item.live_error_count)
+            return bool(item.error_count)
         return bool(getattr(item, "error_count", 0))
     if spec.id == "jobs.retry":
         return (

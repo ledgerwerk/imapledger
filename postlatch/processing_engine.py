@@ -42,11 +42,19 @@ from .routing_models import (
 )
 from .routing_rule_service import RoutingRuleService
 from .rule_candidates import MatcherCandidate, build_rule_candidates
+from .rule_discovery import (
+    DiscoveryAccumulator,
+    DiscoveryCandidateGroup,
+    DiscoveryObservation,
+    discover_matcher_proposal,
+    prioritize_discovery_groups,
+)
 from .rule_learning import MatcherProposal, learn_matcher_proposal
 
 PROCESSING_BATCH_SIZE = 50
 
 MessageSelection = Literal["continue", "pending", "outdated", "errors", "all"]
+RuleRunPurpose = Literal["route", "discover"]
 
 
 class ProcessingError(RuntimeError):
@@ -97,6 +105,13 @@ class ProcessingReport:
     discovered_count: int = 0
     skipped_history_count: int = 0
     processed_count: int = 0
+    discovery_candidate_groups: int = 0
+    discovery_repeated_groups: int = 0
+    discovery_conflicts: int = 0
+    discovery_checks: int = 0
+    discovery_suggestions: int = 0
+    discovery_deferred: int = 0
+    discovery_proposal_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -307,6 +322,138 @@ def _learned_matcher_id(candidate: MatcherCandidate) -> str:
     return "learned-" + hashlib.sha256(encoded).hexdigest()[:8]
 
 
+@dataclass(slots=True)
+class _DiscoveryRunState:
+    rules: RuleSet
+    folder: str
+    uidvalidity: int
+    account_key: str
+    store: LearningStore
+    jev_factory: Callable[[], Any]
+    rule_scope: str | None
+    accumulator: DiscoveryAccumulator = field(init=False)
+    candidate_group_count: int = 0
+    repeated_group_count: int = 0
+    conflict_count: int = 0
+    checks: int = 0
+    suggestions: int = 0
+    deferred: int = 0
+    proposal_ids: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.accumulator = DiscoveryAccumulator(self.rules, folder=self.folder, rule_scope=self.rule_scope)
+
+    def observe(self, message: MailMessage, plan: RoutingPlan) -> None:
+        confidence = None
+        if plan.classification_method is ClassificationMethod.JEV and plan.winner_rule_id is not None:
+            evaluation = next((item for item in plan.rule_results if item.rule_id == plan.winner_rule_id), None)
+            confidence = evaluation.confidence if evaluation is not None else None
+        self.accumulator.observe(
+            DiscoveryObservation(
+                folder=self.folder,
+                uidvalidity=self.uidvalidity,
+                uid=message.uid,
+                target_rule_id=plan.winner_rule_id,
+                classification_method=plan.classification_method,
+                semantic_confidence=confidence,
+                message=message,
+            )
+        )
+
+    def finish(self) -> None:
+        groups = self.accumulator.candidate_groups(min_support=self.rules.learning_policy.discovery_min_support)
+        self.candidate_group_count = self.accumulator.candidate_group_count
+        self.repeated_group_count = len(groups)
+        self.conflict_count = self.accumulator.conflict_count
+        eligible_groups = []
+        for group in groups:
+            candidates = tuple(
+                evidence
+                for evidence in group.candidates
+                if self.store.get(
+                    account_key=self.account_key,
+                    rule_id=group.target_rule_id,
+                    classification_fingerprint=evidence.classification_fingerprint,
+                    candidate_fingerprint=evidence.candidate.fingerprint,
+                )
+                is None
+            )
+            if candidates:
+                eligible_groups.append(
+                    group
+                    if len(candidates) == len(group.candidates)
+                    else DiscoveryCandidateGroup(group.target_rule_id, group.supporting_refs, candidates)
+                )
+
+        selected, deferred = prioritize_discovery_groups(
+            tuple(eligible_groups),
+            max_checks_per_run=self.rules.learning_policy.max_discovery_checks_per_run,
+        )
+        self.deferred = len(deferred)
+        for group in selected:
+            self.checks += 1
+            target = next(rule for rule in self.rules.rules if rule.id == group.target_rule_id)
+            try:
+                with self.jev_factory() as jev:
+                    proposal = discover_matcher_proposal(
+                        jev,
+                        target_rule=target,
+                        competing_rules=competing_learning_rules(target, self.rules),
+                        candidates=group.candidates,
+                        policy=self.rules.learning_policy,
+                    )
+            except Exception:
+                self.conflict_count += 1
+                continue
+            if proposal.status != "review" or proposal.candidate is None:
+                self.conflict_count += proposal.status == "conflict"
+                continue
+            evidence = next(
+                item for item in group.candidates if item.candidate.fingerprint == proposal.candidate.fingerprint
+            )
+            record = self.store.record_discovery_suggestion(
+                account_key=self.account_key,
+                rule_id=target.id,
+                target_action=target.action.value,
+                classification_fingerprint=evidence.classification_fingerprint,
+                candidate_fingerprint=evidence.candidate.fingerprint,
+                candidate=evidence.candidate.match.as_dict(),
+                support_count=evidence.support_count,
+                sample_match_count=evidence.sample_match_count,
+                candidate_confidence=proposal.candidate_confidence,
+                safe_probability=proposal.safe_probability,
+                exclusive_probability=proposal.exclusive_probability,
+                model=proposal.model,
+                request_id=proposal.request_id,
+                evidence=tuple(
+                    {
+                        "source_folder": example.ref.folder,
+                        "uidvalidity": example.ref.uidvalidity,
+                        "uid": example.ref.uid,
+                        "jev_rule_id": example.jev_rule_id,
+                        "semantic_confidence": example.semantic_confidence,
+                        "from_address": example.from_address,
+                        "subject": example.subject,
+                    }
+                    for example in evidence.examples
+                ),
+            )
+            if record.status == "review":
+                self.suggestions += 1
+                self.proposal_ids.append(record.proposal_id)
+
+    def report_fields(self) -> dict[str, object]:
+        return {
+            "discovery_candidate_groups": self.candidate_group_count,
+            "discovery_repeated_groups": self.repeated_group_count,
+            "discovery_conflicts": self.conflict_count,
+            "discovery_checks": self.checks,
+            "discovery_suggestions": self.suggestions,
+            "discovery_deferred": self.deferred,
+            "discovery_proposal_ids": tuple(self.proposal_ids),
+        }
+
+
 class ProcessingEngine:
     def __init__(
         self,
@@ -347,6 +494,28 @@ class ProcessingEngine:
             enabled_rules=enabled_rules,
         )
 
+    def _new_discovery_state(
+        self,
+        folder: str,
+        rule_scope: str | None,
+        uidvalidity: int,
+    ) -> _DiscoveryRunState | None:
+        eligible_rules = self.rules.enabled_rules(folder)
+        if rule_scope is not None:
+            eligible_rules = tuple(rule for rule in eligible_rules if rule.id == rule_scope)
+        if not any(rule_supports_learning(rule) and rule.learning is not LearningMode.OFF for rule in eligible_rules):
+            return None
+        store = self._learning_store or LearningStore(self._learning_db)
+        return _DiscoveryRunState(
+            rules=self.rules,
+            folder=folder,
+            uidvalidity=uidvalidity,
+            account_key=self.account_key,
+            store=store,
+            jev_factory=self._learning_jev_factory,
+            rule_scope=rule_scope,
+        )
+
     def run(
         self,
         mailbox: ProcessingMailbox,
@@ -359,10 +528,15 @@ class ProcessingEngine:
         new_run: bool = False,
         retry_errors: bool = False,
         message_selection: MessageSelection = "continue",
+        purpose: RuleRunPurpose = "route",
         on_result: Callable[[ProcessedMessage, ProgressRun], None] | None = None,
         should_stop: Callable[[], bool] | None = None,
     ) -> ProcessingReport:
         """Process UIDs in order. Result callbacks run on this thread and propagate exceptions."""
+        if purpose not in {"route", "discover"}:
+            raise ValueError(f"unsupported rule-run purpose: {purpose}")
+        if purpose == "discover" and apply:
+            raise ValueError("Matcher discovery is read-only")
         if message_selection not in ("continue", "pending", "outdated", "errors", "all"):
             raise ProcessingError(f"unsupported message selection: {message_selection}")
         if not isinstance(allow_delete, bool):
@@ -427,7 +601,10 @@ class ProcessingEngine:
                 sort_direction=sort_direction,
                 new_run=new_run,
             )
-            learning_state = self._new_learning_state(folder, rule_scope)
+            learning_state = self._new_learning_state(folder, rule_scope) if purpose == "route" else None
+            discovery_state = (
+                self._new_discovery_state(folder, rule_scope, run.uidvalidity) if purpose == "discover" else None
+            )
             return self._scan(
                 mailbox,
                 evaluator,
@@ -440,6 +617,7 @@ class ProcessingEngine:
                 on_result=on_result,
                 should_stop=should_stop,
                 learning_state=learning_state,
+                discovery_state=discovery_state,
             )
 
     def _scan(
@@ -455,6 +633,7 @@ class ProcessingEngine:
         limit: int | None,
         on_result: Callable[[ProcessedMessage, ProgressRun], None] | None,
         should_stop: Callable[[], bool] | None,
+        discovery_state: _DiscoveryRunState | None,
         learning_state: _LearningRunState | None,
     ) -> ProcessingReport:
         messages: list[ProcessedMessage] = []
@@ -530,6 +709,7 @@ class ProcessingEngine:
                     apply=apply,
                     allow_delete=allow_delete,
                     learning_state=learning_state,
+                    discovery_state=discovery_state,
                 )
                 self.progress_store.upsert_check(
                     _message_check_from_result(
@@ -558,6 +738,9 @@ class ProcessingEngine:
             run = self.progress_store.complete_run(run.id)
         if learning_state is not None:
             learning_state.finish(apply=apply, complete=complete)
+        if discovery_state is not None:
+            discovery_state.finish()
+        discovery_fields = discovery_state.report_fields() if discovery_state is not None else {}
         learning_fields = (
             learning_state.report_fields()
             if learning_state is not None
@@ -588,6 +771,7 @@ class ProcessingEngine:
             skipped_history_count=skipped_history,
             processed_count=processed,
             **learning_fields,
+            **discovery_fields,
         )
 
     def _process_one(
@@ -601,6 +785,7 @@ class ProcessingEngine:
         apply: bool,
         allow_delete: bool,
         learning_state: _LearningRunState | None = None,
+        discovery_state: _DiscoveryRunState | None = None,
     ) -> tuple[ProcessedMessage, ProgressRun, bool]:
         uid = item.uid
         if item.message is None:
@@ -656,6 +841,8 @@ class ProcessingEngine:
                 )
             return ProcessedMessage(uid, "error", plan=plan, error_code="RuleEvaluationError"), run, False
 
+        if discovery_state is not None:
+            discovery_state.observe(item.message, plan)
         action = plan.configured_action
         if plan.winner_rule_id is None or action is None:
             if apply:

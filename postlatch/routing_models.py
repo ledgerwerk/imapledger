@@ -103,6 +103,8 @@ class LearningPolicy:
     min_safe_probability: float = 0.95
     min_exclusive_probability: float = 0.95
     max_learning_calls_per_run: int = 20
+    discovery_min_support: int = 2
+    max_discovery_checks_per_run: int = 20
 
     def __post_init__(self) -> None:
         try:
@@ -127,6 +129,18 @@ class LearningPolicy:
             or self.max_learning_calls_per_run < 0
         ):
             raise RoutingModelError("max_learning_calls_per_run must be a non-negative integer")
+        if (
+            isinstance(self.discovery_min_support, bool)
+            or not isinstance(self.discovery_min_support, int)
+            or self.discovery_min_support < 1
+        ):
+            raise RoutingModelError("discovery_min_support must be a positive integer")
+        if (
+            isinstance(self.max_discovery_checks_per_run, bool)
+            or not isinstance(self.max_discovery_checks_per_run, int)
+            or self.max_discovery_checks_per_run < 0
+        ):
+            raise RoutingModelError("max_discovery_checks_per_run must be a non-negative integer")
 
 
 @dataclass(frozen=True, slots=True)

@@ -46,6 +46,10 @@ from .events import (
     ProgressPageRequest,
     ProgressResetOutcome,
     ProgressRunsOutcome,
+    RuleDiscoveryReviewOutcome,
+    RuleDiscoveryReviewRequest,
+    RuleDiscoverySuggestionsOutcome,
+    RuleDiscoverySuggestionsRequest,
     RuleHistoryOutcome,
     RuleLearningOutcome,
     RuleLearningSaveOutcome,
@@ -1083,6 +1087,7 @@ class TerminalRuntime:
     def _execute_rules_effect(self, effect: Effect):
         from ..application.rules import (
             LearningHistoryOperation,
+            MatcherDiscoveryReviewOperation,
             MatcherManagementOperation,
             RuleLearningOperation,
             RuleMigrationOperation,
@@ -1091,6 +1096,30 @@ class TerminalRuntime:
         service = self.session.routing_rule_service
         if service is None:
             raise RuntimeError("routing rules service is unavailable")
+        if effect.kind == "rules.discovery.suggestions":
+            request = effect.payload
+            if not isinstance(request, RuleDiscoverySuggestionsRequest):
+                raise TypeError("discovery suggestions request is invalid")
+            account_key = account_identity_key(self.session.settings) if self.session.settings else "default"
+            operation = MatcherDiscoveryReviewOperation(service, account_key=account_key)
+            return RuleDiscoverySuggestionsOutcome(request.rule_id, operation.list(rule_id=request.rule_id))
+        if effect.kind in {"rules.discovery.accept", "rules.discovery.reject"}:
+            request = effect.payload
+            if not isinstance(request, RuleDiscoveryReviewRequest):
+                raise TypeError("discovery review request is invalid")
+            account_key = account_identity_key(self.session.settings) if self.session.settings else "default"
+            operation = MatcherDiscoveryReviewOperation(service, account_key=account_key)
+            if effect.kind == "rules.discovery.accept":
+                result = operation.accept(request.proposal_id)
+                self._sync_rules(result.rules)
+                return RuleDiscoveryReviewOutcome("accept", request.proposal_id, result.rules, result.detail)
+            operation.reject(request.proposal_id)
+            return RuleDiscoveryReviewOutcome(
+                "reject",
+                request.proposal_id,
+                None,
+                f"Discovery suggestion {request.proposal_id} rejected and suppressed.",
+            )
         if effect.kind == "rules.mutate":
             request = effect.payload
             operation = request.operation

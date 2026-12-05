@@ -65,10 +65,10 @@ def _workspace_context(state: WorkbenchState) -> str:
         active = tuple(job for job in state.jobs if job.status in {"running", "stop-requested"})
         if active:
             job = active[0]
-            scanned = sum(getattr(run, "scanned_count", 0) for _folder, run in job.progress)
-            matched = sum(getattr(run, "match_count", 0) for _folder, run in job.progress)
-            errors = max(job.live_error_count, sum(getattr(run, "error_count", 0) for _folder, run in job.progress))
-            return f"{job.status.upper()} · {scanned} scanned · {matched} matched · {errors} errors"
+            return (
+                f"{job.status.upper()} · {job.processed_count} processed · "
+                f"{job.matched_count} matched · {job.error_count} errors"
+            )
         return f"No active jobs · {len(state.progress_runs)} saved runs"
 
     if state.workspace is Workspace.CONFIG_LEDGER:

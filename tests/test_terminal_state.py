@@ -57,7 +57,9 @@ def test_rule_run_draft_cycles_constrained_values_and_builds_domain_request() ->
     limit_draft = draft.move_field(2).cycle_value(1)
     assert limit_draft.limit == 50
     assert draft.move_field(2).cycle_value(-1).limit is None
-    assert RULE_RUN_LIMIT_CHOICES == (10, 50, 100, 500, 1000, None)
+    assert RULE_RUN_LIMIT_CHOICES == (10, 50, 100, 500, 1000, 5000, 10000, None)
+    assert draft.move_field(2).cycle_value(5).limit == 5000
+    assert draft.move_field(2).cycle_value(6).limit == 10000
 
     sort_draft = draft.move_field(3).cycle_value(1)
     assert sort_draft.sort == "newest"

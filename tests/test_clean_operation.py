@@ -103,6 +103,7 @@ def test_clean_operation_passes_request_and_reports_touched_folders(monkeypatch,
     assert result.report is report
     assert result.touched_folders == ("INBOX", "Invoices")
     assert _Engine.kwargs == {
+        "purpose": "route",
         "apply": True,
         "limit": 10,
         "rule_scope": None,
@@ -114,6 +115,13 @@ def test_clean_operation_passes_request_and_reports_touched_folders(monkeypatch,
         "should_stop": None,
         "allow_delete": False,
     }
+
+
+def test_clean_discovery_request_is_read_only() -> None:
+    request = CleanRequest(folder="INBOX", purpose="discover", message_selection="outdated")
+    assert request.message_selection == "outdated"
+    with pytest.raises(ValueError, match="Matcher discovery is read-only"):
+        CleanRequest(folder="INBOX", apply=True, purpose="discover")
 
 
 def test_clean_request_rejects_unsafe_option_combinations() -> None:

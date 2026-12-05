@@ -36,6 +36,10 @@ from .events import (
     ProgressPageRequest,
     ProgressResetOutcome,
     ProgressRunsOutcome,
+    RuleDiscoveryReviewOutcome,
+    RuleDiscoveryReviewRequest,
+    RuleDiscoverySuggestionsOutcome,
+    RuleDiscoverySuggestionsRequest,
     RuleHistoryOutcome,
     RuleHistoryRequest,
     RuleLearningOutcome,
@@ -391,6 +395,50 @@ def reduce(state: WorkbenchState, action_id: str, value: object = None) -> Trans
                     overlay=None,
                     config_ledger_pending_pull=None,
                     status="Cancelled.",
+                )
+            )
+        if state.workspace is Workspace.MAIL and state.discovery_suggestion_return_state is not None:
+            origin = state.discovery_suggestion_return_state
+            return Transition(
+                replace(
+                    state,
+                    workspace=origin.workspace,
+                    mail_panel=origin.mail_panel,
+                    message_generation=state.message_generation + 1,
+                    evaluation_generation=state.evaluation_generation + 1,
+                    image_generation=state.image_generation + 1,
+                    evaluation_origins=origin.evaluation_origins,
+                    evaluation_running=origin.evaluation_running,
+                    evaluation_read_only=origin.evaluation_read_only,
+                    image_report=origin.image_report,
+                    remote_image_report=origin.remote_image_report,
+                    images_loaded=origin.images_loaded,
+                    remote_image_skips=origin.remote_image_skips,
+                    image_running=origin.image_running,
+                    highlighted_message=origin.highlighted_message,
+                    opened_message=origin.opened_message,
+                    opened_detail=origin.opened_detail,
+                    detail_view=origin.detail_view,
+                    expanded_detail_sections=origin.expanded_detail_sections,
+                    detail_scroll=origin.detail_scroll,
+                    evaluation_ref=origin.evaluation_ref,
+                    evaluation=origin.evaluation,
+                    discovery_suggestion_return_state=None,
+                    status="Returned to Matcher suggestion.",
+                )
+            )
+        if state.workspace is Workspace.RULES and state.rules_view == "suggestion-detail":
+            return Transition(replace(state, rules_view="suggestions", rules_scroll=0))
+        if state.workspace is Workspace.RULES and state.rules_view == "suggestions":
+            return Transition(
+                replace(
+                    state,
+                    rules_view="list",
+                    rules_panel="list",
+                    rules_scroll=0,
+                    discovery_suggestion_rule_filter=None,
+                    discovery_suggestion_index=0,
+                    discovery_example_index=0,
                 )
             )
         if state.workspace is Workspace.RULES and state.rules_view != "list":
@@ -1908,6 +1956,11 @@ def _reduce_jobs(state: WorkbenchState, action_id: str, value: object = None) ->
         delta = 1 if action_id == "jobs.next" else -1
         index = min(max(state.job_index + delta, 0), len(items) - 1)
         return Transition(replace(state, job_index=index, selected_progress_run_id=None))
+    if action_id == "jobs.discovery-suggestions":
+        item = _selected_jobs_item(state)
+        if not isinstance(item, JobState) or not item.discovery_proposal_ids:
+            return Transition(replace(state, status="The selected job has no Matcher suggestions to review."))
+        return _load_discovery_suggestions(replace(state, workspace=Workspace.RULES), rule_id=None)
     if action_id == "jobs.select":
         item = selected_job_item(state)
         if item is None:
@@ -1969,7 +2022,7 @@ def _reduce_jobs(state: WorkbenchState, action_id: str, value: object = None) ->
         if item is None:
             return Transition(replace(state, status="No job or progress run is selected."))
         if isinstance(item, JobState):
-            if not item.live_error_count:
+            if not item.error_count:
                 return Transition(replace(state, status="No live result errors are available for this job."))
             return Transition(
                 replace(
@@ -2266,6 +2319,31 @@ def _select_menu(state: WorkbenchState) -> Transition:
     return _load_page(next_state, page)
 
 
+def _load_discovery_suggestions(state: WorkbenchState, *, rule_id: str | None) -> Transition:
+    request = RuleDiscoverySuggestionsRequest(rule_id)
+    next_state = replace(
+        state,
+        workspace=Workspace.RULES,
+        rules_view="suggestions",
+        rules_panel="list",
+        rules_scroll=0,
+        discovery_suggestions=(),
+        discovery_suggestion_rule_filter=rule_id,
+        discovery_suggestion_index=0,
+        discovery_example_index=0,
+        rule_operation_running=True,
+        status="Loading pending Matcher discovery suggestions…",
+    )
+    return Transition(next_state, (Effect("rules.discovery.suggestions", request, _token(next_state)),))
+
+
+def _selected_discovery_suggestion(state: WorkbenchState):
+    index = state.discovery_suggestion_index
+    if not 0 <= index < len(state.discovery_suggestions):
+        return None
+    return state.discovery_suggestions[index]
+
+
 def _reduce_rules(state: WorkbenchState, action_id: str, value: object) -> Transition:
     if action_id == "rules.panel.next":
         return Transition(replace(state, rules_panel="detail", rules_scroll=0))
@@ -2281,6 +2359,76 @@ def _reduce_rules(state: WorkbenchState, action_id: str, value: object) -> Trans
         return Transition(replace(state, rules_scroll=1_000_000))
     if action_id in {"rules.next", "rules.previous"}:
         return _move_rules_selection(state, 1 if action_id == "rules.next" else -1)
+    if action_id == "rules.discovery-suggestions":
+        return _load_discovery_suggestions(state, rule_id=None)
+    if action_id == "rules.discovery-suggestions-for-rule":
+        rule = _selected_rule(state)
+        if rule is None:
+            return Transition(replace(state, status="Select a Rule before reviewing its discovery suggestions."))
+        return _load_discovery_suggestions(state, rule_id=rule.id)
+    if action_id == "rules.suggestion.select":
+        if _selected_discovery_suggestion(state) is None:
+            return Transition(replace(state, status="No pending Matcher suggestion is selected."))
+        return Transition(replace(state, rules_view="suggestion-detail", discovery_example_index=0, rules_scroll=0))
+    if action_id in {"rules.suggestion.accept", "rules.suggestion.reject"}:
+        suggestion = _selected_discovery_suggestion(state)
+        if suggestion is None or getattr(suggestion, "status", None) != "review":
+            return Transition(replace(state, status="Select a pending Matcher suggestion to review."))
+        operation = "accept" if action_id.endswith("accept") else "reject"
+        request = RuleDiscoveryReviewRequest(operation, suggestion.proposal_id)
+        next_state = replace(
+            state,
+            rule_operation_running=True,
+            status=f"{operation.capitalize()}ing Matcher suggestion {suggestion.proposal_id}…",
+        )
+        return Transition(
+            next_state,
+            (Effect(f"rules.discovery.{operation}", request, _token(next_state)),),
+        )
+    if action_id in {"rules.suggestion.example.previous", "rules.suggestion.example.next"}:
+        suggestion = _selected_discovery_suggestion(state)
+        count = len(getattr(suggestion, "evidence", ())) if suggestion is not None else 0
+        if not count:
+            return Transition(replace(state, status="The selected suggestion has no stored source examples."))
+        offset = -1 if action_id.endswith("previous") else 1
+        index = (state.discovery_example_index + offset) % count
+        return Transition(replace(state, discovery_example_index=index, rules_scroll=0))
+    if action_id == "rules.suggestion.example.open":
+        suggestion = _selected_discovery_suggestion(state)
+        evidence = getattr(suggestion, "evidence", ()) if suggestion is not None else ()
+        if not evidence:
+            return Transition(replace(state, status="The selected suggestion has no stored source examples."))
+        if state.connection_status != "CONNECTED":
+            return Transition(replace(state, status="Connect to IMAP before opening a discovery example."))
+        example = evidence[min(state.discovery_example_index, len(evidence) - 1)]
+        ref = MessageRef(state.account_key, example.source_folder, example.uidvalidity, example.uid)
+        next_state = replace(
+            state,
+            workspace=Workspace.MAIL,
+            mail_panel=MailPanel.DETAIL,
+            message_generation=state.message_generation + 1,
+            evaluation_generation=state.evaluation_generation + 1,
+            image_generation=state.image_generation + 1,
+            evaluation_origins=(),
+            evaluation_running=False,
+            evaluation_read_only=False,
+            image_report=None,
+            remote_image_report=None,
+            images_loaded=None,
+            remote_image_skips=(),
+            image_running=False,
+            highlighted_message=ref,
+            opened_message=ref,
+            opened_detail=None,
+            detail_view=MessageSection.BODY,
+            expanded_detail_sections=frozenset({MessageSection.BODY}),
+            detail_scroll=0,
+            evaluation_ref=None,
+            evaluation=None,
+            discovery_suggestion_return_state=state,
+            status=f"Opening discovery example {example.source_folder} UID {example.uid}…",
+        )
+        return Transition(next_state, (Effect("mail.get_message", ref, _token(next_state)),))
     if state.rules_error and action_id not in {"rules.migrate", "rules.recipes"}:
         return Transition(replace(state, status="Rules could not be loaded. Preview migration before editing."))
     if not state.rule_service_available and action_id not in {"rules.recipes", "rules.preview-toml"}:
@@ -2519,6 +2667,25 @@ def _reduce_rules(state: WorkbenchState, action_id: str, value: object) -> Trans
 
 
 def _move_rules_selection(state: WorkbenchState, offset: int) -> Transition:
+    if state.rules_view == "suggestions":
+        count = len(state.discovery_suggestions)
+        if not count:
+            return Transition(state)
+        index = min(max(state.discovery_suggestion_index + offset, 0), count - 1)
+        suggestion = state.discovery_suggestions[index]
+        rule_index = next(
+            (i for i, rule in enumerate(state.routing_rules.rules) if rule.id == suggestion.rule_id),
+            state.rule_index,
+        )
+        return Transition(
+            replace(
+                state,
+                discovery_suggestion_index=index,
+                discovery_example_index=0,
+                rule_index=rule_index,
+                rules_scroll=0,
+            )
+        )
     if state.rules_view == "matchers":
         rule = _selected_rule(state)
         count = len(rule.matchers) if rule is not None else 0
@@ -2943,6 +3110,75 @@ def reduce_event(state: WorkbenchState, event: EffectEvent) -> Transition:
                 evaluation_read_only=False,
                 evaluation_generation=state.evaluation_generation + 1,
                 status=f"{outcome.detail} No mail was routed.",
+            )
+        )
+    if event.kind == "rules.discovery.suggestions":
+        outcome = event.result
+        if not isinstance(outcome, RuleDiscoverySuggestionsOutcome):
+            return Transition(
+                replace(
+                    state,
+                    rule_operation_running=False,
+                    status="Matcher discovery suggestions returned an invalid result.",
+                )
+            )
+        return Transition(
+            replace(
+                state,
+                discovery_suggestions=outcome.suggestions,
+                discovery_suggestion_rule_filter=outcome.rule_id,
+                discovery_suggestion_index=0,
+                discovery_example_index=0,
+                rules_view="suggestions",
+                rule_operation_running=False,
+                status=(
+                    f"{len(outcome.suggestions)} pending Matcher suggestions loaded."
+                    if outcome.suggestions
+                    else "No pending Matcher suggestions were found."
+                ),
+            )
+        )
+    if event.kind == "rules.discovery.accept" or event.kind == "rules.discovery.reject":
+        outcome = event.result
+        if not isinstance(outcome, RuleDiscoveryReviewOutcome):
+            return Transition(
+                replace(
+                    state,
+                    rule_operation_running=False,
+                    status="Matcher discovery review returned an invalid result.",
+                )
+            )
+        suggestion = next(
+            (item for item in state.discovery_suggestions if item.proposal_id == outcome.proposal_id),
+            None,
+        )
+        remaining = tuple(item for item in state.discovery_suggestions if item.proposal_id != outcome.proposal_id)
+        changed_rules = outcome.rules
+        selected_index = (
+            min(state.rule_index, max(len(changed_rules.rules) - 1, 0)) if changed_rules else state.rule_index
+        )
+        if changed_rules is not None and suggestion is not None:
+            selected_index = next(
+                (index for index, rule in enumerate(changed_rules.rules) if rule.id == suggestion.rule_id),
+                selected_index,
+            )
+        return Transition(
+            replace(
+                state,
+                routing_rules=changed_rules if changed_rules is not None else state.routing_rules,
+                rules_generation=state.rules_generation + (changed_rules is not None),
+                rules_scroll=0,
+                rule_index=selected_index,
+                rules_view="suggestions",
+                discovery_suggestions=remaining,
+                discovery_suggestion_index=min(state.discovery_suggestion_index, max(len(remaining) - 1, 0)),
+                discovery_example_index=0,
+                rule_operation_running=False,
+                evaluation_ref=None if changed_rules is not None else state.evaluation_ref,
+                evaluation=None if changed_rules is not None else state.evaluation,
+                evaluation_origins=() if changed_rules is not None else state.evaluation_origins,
+                evaluation_generation=state.evaluation_generation + (changed_rules is not None),
+                status=outcome.detail,
             )
         )
     if event.kind == "rules.history":
@@ -3651,9 +3887,8 @@ def _reduce_jobs_event(state: WorkbenchState, event: EffectEvent) -> Transition:
         updated = replace(
             job,
             progress=tuple(progress.items()),
-            live_error_count=job.live_error_count + sum(bool(row.error_code) for row in batch.rows),
             updated_at=timestamp_now(),
-        ).append_rows(batch.rows)
+        ).with_result_batch(batch.rows)
         viewing_job = (
             state.workspace is Workspace.JOBS
             and state.jobs_view in {"detail", "errors"}
@@ -3722,10 +3957,43 @@ def _reduce_jobs_event(state: WorkbenchState, event: EffectEvent) -> Transition:
         processed_count = sum(getattr(report, "processed_count", 0) for _folder, report in reports)
         discovered_count = sum(getattr(report, "discovered_count", 0) for _folder, report in reports)
         skipped_history_count = sum(getattr(report, "skipped_history_count", 0) for _folder, report in reports)
-        message = (
-            f"Rule run {status}: {folders}; processed={processed_count} "
-            f"discovered={discovered_count} skipped_history={skipped_history_count}"
+        discovery_candidate_groups = sum(
+            getattr(report, "discovery_candidate_groups", 0) for _folder, report in reports
         )
+        discovery_repeated_groups = sum(getattr(report, "discovery_repeated_groups", 0) for _folder, report in reports)
+        discovery_conflicts = sum(getattr(report, "discovery_conflicts", 0) for _folder, report in reports)
+        discovery_checks = sum(getattr(report, "discovery_checks", 0) for _folder, report in reports)
+        discovery_suggestions = sum(getattr(report, "discovery_suggestions", 0) for _folder, report in reports)
+        discovery_deferred = sum(getattr(report, "discovery_deferred", 0) for _folder, report in reports)
+        discovery_proposal_ids = tuple(
+            dict.fromkeys(
+                proposal_id
+                for _folder, report in reports
+                for proposal_id in getattr(report, "discovery_proposal_ids", ())
+            )
+        )
+        updated = replace(
+            updated,
+            discovery_candidate_groups=discovery_candidate_groups,
+            discovery_repeated_groups=discovery_repeated_groups,
+            discovery_conflicts=discovery_conflicts,
+            discovery_checks=discovery_checks,
+            discovery_suggestions=discovery_suggestions,
+            discovery_deferred=discovery_deferred,
+            discovery_proposal_ids=discovery_proposal_ids,
+        )
+        if getattr(job.request, "purpose", "route") == "discover":
+            message = (
+                f"Matcher discovery {status}: {folders}; processed={processed_count} scanned={discovered_count} "
+                f"groups={discovery_candidate_groups} repeated={discovery_repeated_groups} "
+                f"checks={discovery_checks} suggestions={discovery_suggestions} "
+                f"deferred={discovery_deferred} conflicts={discovery_conflicts}"
+            )
+        else:
+            message = (
+                f"Rule run {status}: {folders}; processed={processed_count} "
+                f"discovered={discovered_count} skipped_history={skipped_history_count}"
+            )
         next_state = replace(
             state,
             jobs=tuple(updated if item.id == job.id else item for item in state.jobs),

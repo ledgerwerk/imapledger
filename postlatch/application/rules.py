@@ -5,9 +5,15 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NoReturn
 
-from ..learning_store import LearningRecord, LearningStore, default_learning_path
+from ..learning_store import (
+    DiscoverySuggestionRecord,
+    DiscoverySuggestionStatus,
+    LearningRecord,
+    LearningStore,
+    default_learning_path,
+)
 from ..message import MailMessage
 from ..routing_actions import RuleAction
 from ..routing_config import (
@@ -17,7 +23,7 @@ from ..routing_config import (
     rules_content_fingerprint,
     write_routing_rules,
 )
-from ..routing_models import MatcherOrigin, RuleMatcher, competing_learning_rules, rule_supports_learning
+from ..routing_models import LearningMode, MatcherOrigin, RuleMatcher, competing_learning_rules, rule_supports_learning
 from ..routing_models import RuleSet as RoutingRuleSet
 from ..routing_rule_service import RoutingRuleMutationResult, RoutingRuleService
 from ..rule_candidates import RuleCandidate, build_rule_candidates
@@ -272,6 +278,186 @@ class MatcherManagementOperation:
 
     def convert_to_manual(self, rule_id: str, matcher_id: str) -> RoutingRuleMutationResult:
         return self.service.convert_matcher_to_manual(rule_id, matcher_id)
+
+
+class MatcherDiscoveryReviewOperation:
+    """Explicitly accept, reject, and inspect persisted Matcher-discovery suggestions."""
+
+    def __init__(
+        self,
+        service: RoutingRuleService,
+        *,
+        account_key: str = "default",
+        learning_store: LearningStore | None = None,
+        learning_path: Path | None = None,
+    ) -> None:
+        self.service = service
+        self.account_key = account_key
+        self.learning_store = learning_store or LearningStore(learning_path or default_learning_path())
+
+    def list(
+        self,
+        *,
+        status: DiscoverySuggestionStatus | None = "review",
+        rule_id: str | None = None,
+        limit: int = 100,
+    ) -> tuple[DiscoverySuggestionRecord, ...]:
+        return self.learning_store.discovery_suggestions(
+            account_key=self.account_key,
+            status=status,
+            rule_id=rule_id,
+            limit=limit,
+        )
+
+    def get(self, proposal_id: str) -> DiscoverySuggestionRecord | None:
+        return self.learning_store.get_discovery_suggestion(
+            account_key=self.account_key,
+            proposal_id=proposal_id,
+        )
+
+    def accept(self, proposal_id: str) -> RoutingRuleMutationResult:
+        suggestion = self._require_review(proposal_id)
+        rules = self.service.load()
+        target_index = next(
+            (index for index, rule in enumerate(rules.rules) if rule.id == suggestion.rule_id),
+            None,
+        )
+        if target_index is None:
+            self._mark_stale(suggestion, "target Rule no longer exists")
+        target = rules.rules[target_index]
+        if target.action.value != suggestion.target_action:
+            self._mark_stale(suggestion, "target Rule action changed; rediscover before accepting")
+        if (
+            not target.enabled
+            or target.action is RuleAction.DELETE
+            or not rule_supports_learning(target)
+            or target.learning is LearningMode.OFF
+        ):
+            self._mark_stale(suggestion, "target Rule is no longer eligible for Matcher discovery")
+        current_fingerprint = target.classification_fingerprint(rules.default_match_at)
+        if current_fingerprint != suggestion.classification_fingerprint:
+            self._mark_stale(suggestion, "target Rule definition changed; rediscover before accepting")
+        if _matcher_candidate_fingerprint(suggestion.candidate) != suggestion.candidate_fingerprint:
+            self._mark_stale(suggestion, "Matcher candidate fingerprint is invalid")
+        if not suggestion.evidence:
+            self._mark_stale(suggestion, "suggestion has no source evidence; rediscover before accepting")
+
+        try:
+            candidate = matcher_values(suggestion.candidate)
+        except RoutingConfigError as exc:
+            self._mark_stale(suggestion, f"suggested Matcher is invalid: {exc}")
+        source_folder = suggestion.evidence[0].source_folder
+        if not target.applies_to_source(source_folder):
+            self._mark_stale(suggestion, "target Rule no longer applies to the evidence folder")
+        for earlier in rules.rules[:target_index]:
+            if not earlier.enabled or not earlier.applies_to_source(source_folder):
+                continue
+            if candidate in earlier.match_any or candidate == earlier.match:
+                self._mark_stale(suggestion, f"suggested Matcher conflicts with higher-priority Rule {earlier.id}")
+            if any(
+                matcher.enabled and not matcher.is_stale(earlier, rules.default_match_at) and matcher.match == candidate
+                for matcher in earlier.matchers
+            ):
+                self._mark_stale(suggestion, f"suggested Matcher conflicts with higher-priority Rule {earlier.id}")
+        for rule in rules.rules:
+            if (
+                candidate in rule.match_any
+                or rule.match == candidate
+                or any(matcher.match == candidate for matcher in rule.matchers)
+            ):
+                self._mark_stale(suggestion, "suggested Matcher is already configured; rediscover before accepting")
+
+        try:
+            mutation = self.service.add_learned_matcher(
+                target.id,
+                candidate,
+                source_folder=source_folder,
+                expected_rules_fingerprint=rules_content_fingerprint(rules),
+            )
+        except RoutingConfigError as exc:
+            self._mark_stale(suggestion, f"rules changed or conflict appeared during acceptance: {exc}")
+        self.learning_store.record(
+            account_key=self.account_key,
+            rule_id=suggestion.rule_id,
+            classification_fingerprint=suggestion.classification_fingerprint,
+            candidate_fingerprint=suggestion.candidate_fingerprint,
+            decision="accepted",
+            candidate=suggestion.candidate,
+            candidate_confidence=suggestion.candidate_confidence,
+            safe_probability=suggestion.safe_probability,
+            exclusive_probability=suggestion.exclusive_probability,
+            model=suggestion.model,
+            request_id=suggestion.request_id,
+        )
+        accepted = self.learning_store.set_discovery_suggestion_status(
+            account_key=self.account_key,
+            proposal_id=suggestion.proposal_id,
+            status="accepted",
+            expected_status="review",
+        )
+        if accepted is None:
+            raise RoutingConfigError("discovery suggestion changed after the Matcher was accepted")
+        return mutation
+
+    def reject(self, proposal_id: str) -> DiscoverySuggestionRecord:
+        suggestion = self._require_review(proposal_id)
+        self.learning_store.suppress(
+            account_key=self.account_key,
+            rule_id=suggestion.rule_id,
+            classification_fingerprint=suggestion.classification_fingerprint,
+            candidate_fingerprint=suggestion.candidate_fingerprint,
+            candidate=suggestion.candidate,
+        )
+        rejected = self.learning_store.set_discovery_suggestion_status(
+            account_key=self.account_key,
+            proposal_id=suggestion.proposal_id,
+            status="suppressed",
+            expected_status="review",
+        )
+        if rejected is None:
+            self.learning_store.clear_suppression(
+                account_key=self.account_key,
+                rule_id=suggestion.rule_id,
+                classification_fingerprint=suggestion.classification_fingerprint,
+                candidate_fingerprint=suggestion.candidate_fingerprint,
+            )
+            raise RoutingConfigError("discovery suggestion changed while rejecting it")
+        return rejected
+
+    def clear_suppression(self, proposal_id: str) -> bool:
+        suggestion = self.learning_store.get_discovery_suggestion(
+            account_key=self.account_key,
+            proposal_id=proposal_id,
+        )
+        if suggestion is None or suggestion.status != "suppressed":
+            return False
+        self.learning_store.clear_suppression(
+            account_key=self.account_key,
+            rule_id=suggestion.rule_id,
+            classification_fingerprint=suggestion.classification_fingerprint,
+            candidate_fingerprint=suggestion.candidate_fingerprint,
+        )
+        return self.learning_store.clear_discovery_suppression(
+            account_key=self.account_key,
+            proposal_id=suggestion.proposal_id,
+        )
+
+    def _require_review(self, proposal_id: str) -> DiscoverySuggestionRecord:
+        suggestion = self.get(proposal_id)
+        if suggestion is None:
+            raise RoutingConfigError(f"discovery suggestion not found: {proposal_id}")
+        if suggestion.status != "review":
+            raise RoutingConfigError(f"discovery suggestion is not awaiting review: {suggestion.status}")
+        return suggestion
+
+    def _mark_stale(self, suggestion: DiscoverySuggestionRecord, reason: str) -> NoReturn:
+        self.learning_store.set_discovery_suggestion_status(
+            account_key=self.account_key,
+            proposal_id=suggestion.proposal_id,
+            status="stale",
+            expected_status="review",
+        )
+        raise RoutingConfigError(reason)
 
 
 class LearningHistoryOperation:

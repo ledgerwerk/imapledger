@@ -70,6 +70,7 @@ def test_rule_run_executes_each_folder_through_the_same_operation(monkeypatch, t
     mailboxes: list[dict[str, object]] = []
     selections: list[object] = []
     callback_results: list[tuple[str, int]] = []
+    purposes: list[str] = []
 
     class Mailbox:
         def __init__(self, **kwargs: object) -> None:
@@ -88,6 +89,7 @@ def test_rule_run_executes_each_folder_through_the_same_operation(monkeypatch, t
 
         def run(self, _mailbox, **kwargs: object):
             selections.append(kwargs["message_selection"])
+            purposes.append(kwargs["purpose"])
             message = ProcessedMessage(10, "moved", destination="Archive", confirmed=True)
             progress = SimpleNamespace(scanned_count=1)
             on_result = kwargs["on_result"]
@@ -121,6 +123,13 @@ def test_rule_run_executes_each_folder_through_the_same_operation(monkeypatch, t
     assert result.touched_folders == ("INBOX", "Archive")
     assert selections == ["pending", "pending"]
 
+    operation.run(
+        RuleRunRequest(("INBOX",), purpose="discover", message_selection="all"),
+        password="secret",
+    )
+    assert purposes == ["route", "route", "discover"]
+    assert selections == ["pending", "pending", "all"]
+
 
 def test_rule_run_retry_errors_maps_to_errors_selection() -> None:
     request = RuleRunRequest(("INBOX",), apply=True, retry_errors=True)
@@ -128,6 +137,12 @@ def test_rule_run_retry_errors_maps_to_errors_selection() -> None:
     assert request.message_selection == "errors"
     with pytest.raises(ValueError, match="cannot be combined"):
         RuleRunRequest(("INBOX",), apply=True, retry_errors=True, message_selection="all")
+
+
+def test_discovery_rule_run_is_read_only() -> None:
+    assert RuleRunRequest(("INBOX",), purpose="discover").purpose == "discover"
+    with pytest.raises(ValueError, match="Matcher discovery is read-only"):
+        RuleRunRequest(("INBOX",), apply=True, purpose="discover")
 
 
 def test_rule_evaluation_operation_delegates_read_only_evaluation(monkeypatch) -> None:

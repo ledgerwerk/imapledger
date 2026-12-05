@@ -8,7 +8,7 @@ from ..config import Settings
 from ..learning_store import default_learning_path
 from ..mailbox import FolderInfo, ProcessingMailbox
 from ..message import MailMessage
-from ..processing_engine import MessageSelection, ProcessedMessage
+from ..processing_engine import MessageSelection, ProcessedMessage, RuleRunPurpose
 from ..progress_store import ProgressRun, ProgressStore, SortDirection, default_progress_path
 from ..routing_action_service import RoutingActionReceipt, RoutingActionService
 from ..routing_analysis_service import RoutingAnalysisService
@@ -30,6 +30,7 @@ class RuleRunRequest:
     learning_db: Path = field(default_factory=default_learning_path)
 
     message_selection: MessageSelection = "continue"
+    purpose: RuleRunPurpose = "route"
 
     def __post_init__(self) -> None:
         if not isinstance(self.folders, (tuple, list)) or not self.folders:
@@ -42,6 +43,10 @@ class RuleRunRequest:
         object.__setattr__(self, "folders", folders)
         if not isinstance(self.apply, bool):
             raise ValueError("apply must be a boolean")
+        if self.purpose not in {"route", "discover"}:
+            raise ValueError(f"unsupported rule-run purpose: {self.purpose}")
+        if self.purpose == "discover" and self.apply:
+            raise ValueError("Matcher discovery is read-only")
         if not isinstance(self.allow_delete, bool):
             raise ValueError("allow_delete must be a boolean")
         if self.allow_delete and not self.apply:
@@ -135,6 +140,7 @@ class RuleRunOperation:
                         rule_scope=request.rule_scope,
                         message_selection=request.message_selection,
                         new_run=request.new_run,
+                        purpose=request.purpose,
                         retry_errors=request.retry_errors,
                         allow_delete=request.allow_delete,
                         progress_db=request.progress_db,
@@ -175,6 +181,7 @@ class RuleRunOperation:
                     retry_errors=request.retry_errors,
                     allow_delete=request.allow_delete,
                     progress_db=request.progress_db,
+                    purpose=request.purpose,
                     learning_db=request.learning_db,
                 ),
                 password=password,

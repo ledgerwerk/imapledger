@@ -195,6 +195,11 @@ class WorkbenchState:
     learning_preview: object | None = None
     learning_preview_ref: MessageRef | None = None
     learning_history: tuple[object, ...] = ()
+    discovery_suggestions: tuple[object, ...] = ()
+    discovery_suggestion_rule_filter: str | None = None
+    discovery_suggestion_index: int = 0
+    discovery_example_index: int = 0
+    discovery_suggestion_return_state: WorkbenchState | None = field(default=None, repr=False, compare=False)
     migration_preview: object | None = None
     rules_toml_preview: str = ""
     config_store_folder: str | None = None
